@@ -1,0 +1,6 @@
+{
+  "name": "Auditoria do Gerador Matemático",
+  "description": "Plataforma de geração determinística e auditoria de qualidade para questões de Aritmética com resolução independente, rubrica de 0 a 100 pontos e suíte técnica T01–T10.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
