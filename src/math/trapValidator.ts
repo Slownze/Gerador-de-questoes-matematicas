@@ -6,14 +6,15 @@ import {
   lcm,
   parseOptionValue,
 } from './exactMath';
-import { MathQuestion, ProblemSpec, TrapValidationResult } from './types';
+import { MathQuestion, ProblemSpec, TrapSubtletyBreakdown, TrapValidationResult } from './types';
 
 interface SimulatedTrapOutcome {
   reproducedValue: Rational;
   reproducedUnit: string;
   reproducedText: string;
   routeDescription: string;
-  inherentSubtlety: number; // 0..5 structural subtlety before verifying distractor presence
+  nonTrivialConceptualStep: boolean;
+  multiLayerTrap: boolean;
 }
 
 /**
@@ -31,7 +32,8 @@ function reproduceMisconception(spec: ProblemSpec): SimulatedTrapOutcome | null 
         reproducedUnit: 'ratio',
         reproducedText: text,
         routeDescription: `Soma linear das taxas (+${spec.pct1} − ${spec.pct2} − ${spec.pct3})% = ${text}`,
-        inherentSubtlety: 4,
+        nonTrivialConceptualStep: true,
+        multiLayerTrap: false,
       };
     }
 
@@ -43,7 +45,8 @@ function reproduceMisconception(spec: ProblemSpec): SimulatedTrapOutcome | null 
         reproducedUnit: 'ratio',
         reproducedText: text,
         routeDescription: `Simetria falsa: aplicar o mesmo ${spec.discountPct}% sobre o valor descontado`,
-        inherentSubtlety: 4,
+        nonTrivialConceptualStep: true,
+        multiLayerTrap: false,
       };
     }
 
@@ -59,7 +62,8 @@ function reproduceMisconception(spec: ProblemSpec): SimulatedTrapOutcome | null 
         reproducedUnit: spec.unitLabel.toLowerCase(),
         reproducedText: text,
         routeDescription: `Subtração na mesma base: ${spec.remainingUnits} ÷ (1 − ${spec.num1}/${spec.den1} − ${spec.num2}/${spec.den2}) = ${text}`,
-        inherentSubtlety: 4,
+        nonTrivialConceptualStep: true,
+        multiLayerTrap: false,
       };
     }
 
@@ -73,12 +77,17 @@ function reproduceMisconception(spec: ProblemSpec): SimulatedTrapOutcome | null 
         reproducedUnit: 'ratio',
         reproducedText: err.toFractionString(),
         routeDescription: `Inversão do dividendo em vez do divisor: (1/(${numVal.toFractionString()}))·(${denVal.toFractionString()}) = ${err.toFractionString()}`,
-        inherentSubtlety: 4,
+        nonTrivialConceptualStep: true,
+        multiLayerTrap: false,
       };
     }
 
     case 'expr_ast': {
       const exact = evaluateExactExpression(spec.expression);
+      const hasMultiLayer =
+        spec.expression.includes('^') &&
+        spec.expression.includes('|') &&
+        (spec.expression.includes('/') || spec.expression.includes('÷'));
       if (spec.trapKind === 'signed_powers' && spec.trapParams?.b1 && spec.trapParams?.e1) {
         const delta = 2 * (spec.trapParams.b1 ** spec.trapParams.e1);
         const err = exact.add(new Rational(delta));
@@ -87,7 +96,8 @@ function reproduceMisconception(spec: ProblemSpec): SimulatedTrapOutcome | null 
           reproducedUnit: 'ratio',
           reproducedText: err.toFractionString(),
           routeDescription: `Interpretar −${spec.trapParams.b1}^${spec.trapParams.e1} como positivo adiciona ${delta}, gerando ${err.toFractionString()}`,
-          inherentSubtlety: 4,
+          nonTrivialConceptualStep: true,
+          multiLayerTrap: hasMultiLayer,
         };
       }
       if (spec.trapKind === 'abs_nested' && spec.trapParams?.inner1 !== undefined) {
@@ -99,7 +109,8 @@ function reproduceMisconception(spec: ProblemSpec): SimulatedTrapOutcome | null 
           reproducedUnit: 'ratio',
           reproducedText: err.toFractionString(),
           routeDescription: `Eliminar sinal externo de −|...| transforma −${spec.trapParams.inner1} em +${spec.trapParams.inner1}, gerando ${err.toFractionString()}`,
-          inherentSubtlety: 4,
+          nonTrivialConceptualStep: true,
+          multiLayerTrap: hasMultiLayer,
         };
       }
       return null;
@@ -112,7 +123,8 @@ function reproduceMisconception(spec: ProblemSpec): SimulatedTrapOutcome | null 
         reproducedUnit: 'ratio',
         reproducedText: err.toFractionString(),
         routeDescription: `Distributividade inválida do radical: (${spec.a}+${spec.b}) − (${spec.c}−${spec.d}) = ${err.toFractionString()}`,
-        inherentSubtlety: 4,
+        nonTrivialConceptualStep: true,
+        multiLayerTrap: false,
       };
     }
 
@@ -124,7 +136,8 @@ function reproduceMisconception(spec: ProblemSpec): SimulatedTrapOutcome | null 
         reproducedUnit: '°c/h',
         reproducedText: text,
         routeDescription: `Subtração de módulos: (${spec.endTemp} − ${Math.abs(spec.startTemp)}) ÷ ${spec.hours} = ${text}`,
-        inherentSubtlety: 4,
+        nonTrivialConceptualStep: true,
+        multiLayerTrap: false,
       };
     }
 
@@ -138,7 +151,8 @@ function reproduceMisconception(spec: ProblemSpec): SimulatedTrapOutcome | null 
         reproducedUnit: 'ratio',
         reproducedText: text,
         routeDescription: `Média simples das médias: (${m1.toDecimalPT(1)} + ${m2.toDecimalPT(1)}) ÷ 2 = ${text}`,
-        inherentSubtlety: 4,
+        nonTrivialConceptualStep: true,
+        multiLayerTrap: false,
       };
     }
 
@@ -151,7 +165,8 @@ function reproduceMisconception(spec: ProblemSpec): SimulatedTrapOutcome | null 
         reproducedUnit: 'ratio',
         reproducedText: text,
         routeDescription: `Manter denominador original ${spec.countInitial}: ${remSum.toFractionString()} ÷ ${spec.countInitial} = ${text}`,
-        inherentSubtlety: 4,
+        nonTrivialConceptualStep: true,
+        multiLayerTrap: false,
       };
     }
 
@@ -163,7 +178,8 @@ function reproduceMisconception(spec: ProblemSpec): SimulatedTrapOutcome | null 
         reproducedUnit: 'km/h',
         reproducedText: text,
         routeDescription: `Média harmônica de trechos iguais: (2·${spec.speed1}·${spec.speed2})/(${spec.speed1}+${spec.speed2}) = ${text}`,
-        inherentSubtlety: 4,
+        nonTrivialConceptualStep: true,
+        multiLayerTrap: false,
       };
     }
 
@@ -182,7 +198,8 @@ function reproduceMisconception(spec: ProblemSpec): SimulatedTrapOutcome | null 
         reproducedUnit: 'livros',
         reproducedText: `${mult} livros`,
         routeDescription: `Responder o múltiplo do MMC (${mult}) sem somar o resto comum ${spec.rem}`,
-        inherentSubtlety: 4,
+        nonTrivialConceptualStep: true,
+        multiLayerTrap: false,
       };
     }
 
@@ -193,7 +210,8 @@ function reproduceMisconception(spec: ProblemSpec): SimulatedTrapOutcome | null 
         reproducedUnit: 'itens',
         reproducedText: `${g} itens`,
         routeDescription: `Responder o próprio MDC(${spec.qty1}, ${spec.qty2}) = ${g} (kits) em vez de itens/kit`,
-        inherentSubtlety: 4,
+        nonTrivialConceptualStep: true,
+        multiLayerTrap: false,
       };
     }
 
@@ -205,7 +223,8 @@ function reproduceMisconception(spec: ProblemSpec): SimulatedTrapOutcome | null 
         reproducedUnit: 'ratio',
         reproducedText: `${errAbs}`,
         routeDescription: `Tomar módulo |${raw}| = ${errAbs} em vez de somar o divisor ${spec.divisor}`,
-        inherentSubtlety: 4,
+        nonTrivialConceptualStep: true,
+        multiLayerTrap: false,
       };
     }
 
@@ -217,7 +236,8 @@ function reproduceMisconception(spec: ProblemSpec): SimulatedTrapOutcome | null 
         reproducedUnit: 'ratio',
         reproducedText: `${r}`,
         routeDescription: `Responder o resto ${r} em vez do complemento ${m} − ${r}`,
-        inherentSubtlety: 4,
+        nonTrivialConceptualStep: true,
+        multiLayerTrap: false,
       };
     }
 
@@ -229,7 +249,8 @@ function reproduceMisconception(spec: ProblemSpec): SimulatedTrapOutcome | null 
         reproducedUnit: 'litros',
         reproducedText: `${targetWat.toFractionString()} litros`,
         routeDescription: `Responder volume final de água (${targetWat.toFractionString()} L) sem subtrair o volume inicial`,
-        inherentSubtlety: 4,
+        nonTrivialConceptualStep: true,
+        multiLayerTrap: false,
       };
     }
 
@@ -243,7 +264,8 @@ function reproduceMisconception(spec: ProblemSpec): SimulatedTrapOutcome | null 
         reproducedUnit: 'dias',
         reproducedText: `${remDays.toDecimalPT(2, true)} dias`,
         routeDescription: `Responder apenas os dias restantes (${remDays.toDecimalPT(2, true)}) omitindo os ${spec.daysWorkedBeforeChange} dias iniciais`,
-        inherentSubtlety: 4,
+        nonTrivialConceptualStep: true,
+        multiLayerTrap: false,
       };
     }
 
@@ -261,7 +283,8 @@ function reproduceMisconception(spec: ProblemSpec): SimulatedTrapOutcome | null 
         reproducedUnit: 'BRL',
         reproducedText: finalErr.toBRL(),
         routeDescription: `Arredondamento prematuro do valor unitário (${unitRounded.toBRL()}) antes de multiplicar por ${spec.targetQty} → ${finalErr.toBRL()}`,
-        inherentSubtlety: 4,
+        nonTrivialConceptualStep: true,
+        multiLayerTrap: false,
       };
     }
   }
@@ -284,20 +307,69 @@ function matchesTrapOutcome(
   return false;
 }
 
+export interface TrapValidationContext {
+  hasTextAmbiguity?: boolean;
+  hasMultipleDefensibleAnswers?: boolean;
+}
+
 /**
  * Validates that the declared conceptual trap is genuinely reproduced by the problem's math,
- * produces an answer strictly different from the true solution, and maps to a concrete distractor.
+ * produces an answer strictly different from the true solution, maps to a concrete distractor,
+ * does not rely on textual ambiguity or multiple defensible answers, and scores subtlety (0..5)
+ * exclusively from verifiable structural criteria.
  */
 export function validateConceptualTrap(
   question: MathQuestion,
   independentCorrectRational: Rational,
-  independentCorrectUnit: string
+  independentCorrectUnit: string,
+  context: TrapValidationContext = {}
 ): TrapValidationResult {
   const issues: string[] = [];
   const requested = question.requestedTrapDifficulty;
   const spec = question.trapSpec;
 
-  if (!spec || !spec.trapId || spec.expectedMisconception.trim().length < 10) {
+  const emptyBreakdown: TrapSubtletyBreakdown = {
+    reproducibleAndDistinct: 0,
+    plausibleDistractor: 0,
+    nonTrivialConceptualStep: 0,
+    supportedByMultipleErrorRoutes: 0,
+    multiLayerOrHighDiscrimination: 0,
+  };
+
+  if (context.hasTextAmbiguity) {
+    return {
+      proven: false,
+      estimatedSubtlety: 0,
+      matchesRequested: requested === 0,
+      reproducedWrongValue: 'Invalidada por ambiguidade',
+      foundInDistractors: false,
+      matchedDistractorLetter: null,
+      subtletyBreakdown: emptyBreakdown,
+      proofTrace: 'Armadilha rejeitada: enunciado possui ambiguidade ou omissão de regra.',
+      issues: ['Armadilha baseada em ambiguidade textual ou informação ausente é proibida.'],
+    };
+  }
+
+  if (context.hasMultipleDefensibleAnswers) {
+    return {
+      proven: false,
+      estimatedSubtlety: 0,
+      matchesRequested: requested === 0,
+      reproducedWrongValue: 'Invalidada por múltiplas respostas',
+      foundInDistractors: false,
+      matchedDistractorLetter: null,
+      subtletyBreakdown: emptyBreakdown,
+      proofTrace: 'Armadilha rejeitada: mais de uma alternativa é matematicamente defensável.',
+      issues: ['Armadilha inválida quando gera mais de uma resposta correta/defensável.'],
+    };
+  }
+
+  if (
+    !spec ||
+    !spec.trapId ||
+    spec.conceptInvolved.trim().length < 4 ||
+    spec.expectedMisconception.trim().length < 10
+  ) {
     return {
       proven: false,
       estimatedSubtlety: 0,
@@ -305,8 +377,9 @@ export function validateConceptualTrap(
       reproducedWrongValue: 'N/A',
       foundInDistractors: false,
       matchedDistractorLetter: null,
-      proofTrace: 'Especificação da armadilha ausente ou incompleta.',
-      issues: ['Armadilha sem especificação verificável (trapSpec ausente).'],
+      subtletyBreakdown: emptyBreakdown,
+      proofTrace: 'Especificação da armadilha ausente ou incompleta (conceito/erro conceitual não declarados).',
+      issues: ['Armadilha sem especificação verificável (trapSpec ausente ou incompleto).'],
     };
   }
 
@@ -327,6 +400,7 @@ export function validateConceptualTrap(
       reproducedWrongValue: 'Não reproduzível',
       foundInDistractors: false,
       matchedDistractorLetter: null,
+      subtletyBreakdown: emptyBreakdown,
       proofTrace: 'Não foi possível reproduzir matematicamente a rota de erro declarada.',
       issues: issues.length > 0 ? issues : ['Rota de erro da armadilha não reproduzível no motor.'],
     };
@@ -345,11 +419,14 @@ export function validateConceptualTrap(
 
   // Check if the reproduced misconception actually exists among the question's distractors
   let matchedLetter: string | null = null;
+  let matchedOptionHasErrorRoute = false;
   for (const opt of question.options) {
     if (opt.isCorrect) continue;
     const parsed = parseOptionValue(opt.text);
     if (matchesTrapOutcome(parsed, outcome)) {
       matchedLetter = opt.letter;
+      matchedOptionHasErrorRoute =
+        opt.generatedByErrorRoute && opt.simulatedErrorRoute.trim().length > 0;
       break;
     }
   }
@@ -363,25 +440,49 @@ export function validateConceptualTrap(
 
   // Verify declared expectedWrongValue agrees with reproduced outcome
   const parsedExpectedWrong = parseOptionValue(spec.expectedWrongValue);
-  if (parsedExpectedWrong && !matchesTrapOutcome(parsedExpectedWrong, outcome)) {
+  const declaredMatchesReproduced = Boolean(
+    parsedExpectedWrong && matchesTrapOutcome(parsedExpectedWrong, outcome)
+  );
+  if (parsedExpectedWrong && !declaredMatchesReproduced) {
     issues.push(
       `Valor de erro declarado na etiqueta ("${spec.expectedWrongValue}") diverge do valor reproduzido ("${outcome.reproducedText}").`
     );
   }
 
-  // Compute independent subtlety score (0..5)
+  // Compute independent verifiable subtlety breakdown (0..5) — NEVER gives high score merely for having a distractor
   const routeDistractorsCount = question.options.filter(
-    (o) => !o.isCorrect && o.generatedByErrorRoute && o.simulatedErrorRoute.trim().length > 0
+    (o) =>
+      !o.isCorrect &&
+      o.generatedByErrorRoute &&
+      o.simulatedErrorRoute.trim().length > 0 &&
+      o.errorDiagnosis.trim().length >= 8
   ).length;
 
-  let estimatedSubtlety = outcome.inherentSubtlety;
-  if (collidesWithCorrect || !foundInDistractors) {
-    estimatedSubtlety = 0;
-  } else if (routeDistractorsCount < 3) {
-    estimatedSubtlety = Math.max(1, estimatedSubtlety - 1);
-  }
+  const reproducibleAndDistinct = !collidesWithCorrect ? 1 : 0;
+  const plausibleDistractor =
+    foundInDistractors && declaredMatchesReproduced && matchedOptionHasErrorRoute ? 1 : 0;
+  const nonTrivialConceptualStep =
+    outcome.nonTrivialConceptualStep && spec.stageInProblem.trim().length >= 8 ? 1 : 0;
+  const supportedByMultipleErrorRoutes = routeDistractorsCount >= 3 ? 1 : 0;
+  const multiLayerOrHighDiscrimination =
+    outcome.multiLayerTrap || spec.category.includes('+') ? 1 : 0;
+
+  const subtletyBreakdown: TrapSubtletyBreakdown = {
+    reproducibleAndDistinct,
+    plausibleDistractor,
+    nonTrivialConceptualStep,
+    supportedByMultipleErrorRoutes,
+    multiLayerOrHighDiscrimination,
+  };
 
   const proven = !collidesWithCorrect && foundInDistractors && issues.length === 0;
+  const estimatedSubtlety = proven
+    ? reproducibleAndDistinct +
+      plausibleDistractor +
+      nonTrivialConceptualStep +
+      supportedByMultipleErrorRoutes +
+      multiLayerOrHighDiscrimination
+    : 0;
 
   return {
     proven,
@@ -390,8 +491,9 @@ export function validateConceptualTrap(
     reproducedWrongValue: outcome.reproducedText,
     foundInDistractors,
     matchedDistractorLetter: matchedLetter,
+    subtletyBreakdown,
     proofTrace: proven
-      ? `Comprovada: ${outcome.routeDescription} ≠ resposta correta; capturada no distrator ${matchedLetter}).`
+      ? `Comprovada (${estimatedSubtlety}/5: reprodutível=${reproducibleAndDistinct}, distrator=${plausibleDistractor}, etapa=${nonTrivialConceptualStep}, rotas=${supportedByMultipleErrorRoutes}, multicamada=${multiLayerOrHighDiscrimination}): ${outcome.routeDescription} ≠ resposta correta; capturada no distrator ${matchedLetter}).`
       : `Não comprovada: ${issues.join(' | ')}`,
     issues,
   };

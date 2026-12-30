@@ -1,4 +1,10 @@
 import {
+  BatchCancelledError,
+  BatchProgressEvent,
+  runControlledBatchAsync,
+} from './asyncRunner';
+import { evaluateMathDifficultyRubric } from './difficulty';
+import {
   MathDomainError,
   Rational,
   createSeededRng,
@@ -7,16 +13,29 @@ import {
   exactIntSqrt,
   gcd,
   lcm,
+  parseOptionValue,
 } from './exactMath';
 import { buildQuestionFromTemplate } from './generator';
-import { exportBatchToJson, importAndValidateBatchJson } from './reportMarkdown';
-import { buildExactInstanceKey, checkCandidateAgainstPool } from './similarity';
-import { TechnicalTestResult } from './types';
 import {
+  buildAuditMarkdownReport,
+  exportBatchToJson,
+  importAndValidateBatchJson,
+} from './reportMarkdown';
+import {
+  buildExactInstanceKey,
+  buildStructuralExpressionSkeleton,
+  checkCandidateAgainstPool,
+} from './similarity';
+import { validateConceptualTrap } from './trapValidator';
+import { MathQuestion, TechnicalTestResult } from './types';
+import {
+  buildDeterministicReportFingerprint,
   detectBatchDuplicates,
   detectStatementAmbiguity,
   independentSolve,
   runControlledBatch,
+  runStress50Batch,
+  validateBatchMetricInvariants,
   validateSingleQuestion,
 } from './validator';
 
@@ -808,6 +827,793 @@ export function runTechnicalTestSuite(): TechnicalTestResult[] {
       observedOutput: `Reprodutibilidade idêntica: ${sameOrder ? 'Sim' : 'Não'} | JSON válido/lossless: ${rt.valid && rt.lossless ? 'Sim' : 'Não'} (${rt.questionCount} questões)`,
       passed,
       verificationNote: 'Exportação JSON não contém chaves privadas nem metadados ocultos.',
+    });
+  }
+
+  // T19 — Múltiplas rejeições consecutivas na mesma vaga
+  {
+    const batch = runControlledBatch({
+      subject: 'ARITMETICA',
+      targetCount: 4,
+      seed: 202619,
+      maxAttempts: 20,
+      maxStructuralPerTemplate: 1,
+      faultAttemptNumbers: [1, 2, 3],
+      allowDifficultyFlexibility: true,
+    });
+    const slot1 = batch.slotRecords[0];
+    const rep1 = batch.replacements[0];
+    const allInvariantsOk = batch.invariantChecks.every((c) => c.passed);
+    const passed =
+      batch.summary.batchApproved &&
+      batch.summary.rejectedCount >= 3 &&
+      batch.summary.rejectedSlotsCount === 1 &&
+      batch.summary.replacedCount === 1 &&
+      slot1.rejectedCandidateIds.length === 3 &&
+      slot1.status === 'filled_after_replacement' &&
+      rep1 !== undefined &&
+      rep1.slotIndex === 1 &&
+      rep1.intermediateRejectedIds.length === 2 &&
+      batch.summary.firstPassApprovedCount === 3 &&
+      batch.summary.finalEnteredAsReplacementCount === 1 &&
+      allInvariantsOk;
+    results.push({
+      id: 'T19',
+      suite: 'batch',
+      title: 'Múltiplas rejeições consecutivas na mesma vaga',
+      objective:
+        'Preservar todas as rejeições intermediárias na mesma vaga sem perder histórico nem inflar substituições.',
+      executedInput: 'targetCount=4, faultAttemptNumbers=[1, 2, 3] (3 falhas consecutivas na vaga 1)',
+      observedOutput: `Vaga 1: ${slot1.rejectedCandidateIds.length} rejeições (${rep1?.intermediateRejectedIds.length ?? 0} intermediárias) → 1 substituição concluída | 1ª aval.: ${batch.summary.firstPassApprovedCount} · subst.: ${batch.summary.finalEnteredAsReplacementCount}`,
+      passed,
+      verificationNote: 'Rastreamento por slotRecords substitui flag única e impede perda de rejeições.',
+    });
+  }
+
+  // T20 — Várias vagas exigindo substituição no mesmo lote
+  {
+    const batch = runControlledBatch({
+      subject: 'ARITMETICA',
+      targetCount: 6,
+      seed: 202620,
+      maxAttempts: 30,
+      maxStructuralPerTemplate: 1,
+      faultAttemptNumbers: [1, 3, 5],
+      allowDifficultyFlexibility: true,
+    });
+    const passed =
+      batch.summary.batchApproved &&
+      batch.summary.rejectedSlotsCount === 3 &&
+      batch.summary.replacedCount === 3 &&
+      batch.summary.firstPassApprovedCount === 3 &&
+      batch.summary.finalEnteredAsReplacementCount === 3 &&
+      batch.summary.replacementRatePct === 100 &&
+      batch.invariantChecks.every((c) => c.passed);
+    results.push({
+      id: 'T20',
+      suite: 'batch',
+      title: 'Múltiplas vagas com substituição independente',
+      objective:
+        'Rastrear 3 vagas distintas exigindo substituição e garantir soma exata primeira avaliação + substitutas.',
+      executedInput: 'targetCount=6, faultAttemptNumbers=[1, 3, 5]',
+      observedOutput: `Vagas rejeitadas: ${batch.summary.rejectedSlotsCount} | Substituídas: ${batch.summary.replacedCount} (${batch.summary.replacementRatePct}%) | 1ª aval.: ${batch.summary.firstPassApprovedCount} + subst.: ${batch.summary.finalEnteredAsReplacementCount} = ${batch.summary.approvedCount}`,
+      passed,
+      verificationNote: 'Cada vaga mantém sua própria trilha de auditoria e contagem de substituição.',
+    });
+  }
+
+  // T21 — Ausência de substituta até atingir maxAttempts
+  {
+    const batch = runControlledBatch({
+      subject: 'ARITMETICA',
+      targetCount: 3,
+      seed: 202621,
+      maxAttempts: 4,
+      maxStructuralPerTemplate: 1,
+      faultAttemptNumbers: [1, 2, 3, 4],
+      allowDifficultyFlexibility: true,
+    });
+    const passed =
+      !batch.summary.batchApproved &&
+      batch.summary.maxAttemptsReached &&
+      batch.summary.approvedCount === 0 &&
+      batch.summary.unfilledSlotsCount === 3 &&
+      batch.summary.rejectedCount === 4 &&
+      batch.summary.rejectedSlotsCount === 1 &&
+      batch.summary.replacedCount === 0 &&
+      batch.summary.replacementRatePct === 0 &&
+      batch.summary.batchFillRatePct === 0 &&
+      batch.summary.averageScore === null &&
+      batch.summary.minScore === null &&
+      batch.invariantChecks.every((c) => c.passed);
+    results.push({
+      id: 'T21',
+      suite: 'batch',
+      title: 'Esgotamento de tentativas sem substituta válida',
+      objective:
+        'Encerrar sem aprovação quando nenhuma substituta é encontrada até maxAttempts, contabilizando vagas em aberto.',
+      executedInput: 'targetCount=3, maxAttempts=4, faultAttemptNumbers=[1, 2, 3, 4]',
+      observedOutput: `Aprovadas: ${batch.summary.approvedCount}/3 | Em aberto: ${batch.summary.unfilledSlotsCount} | Substituições: ${batch.summary.replacedCount}/${batch.summary.rejectedSlotsCount} (${batch.summary.replacementRatePct}%) | Aprovado: ${batch.summary.batchApproved}`,
+      passed,
+      verificationNote: 'Rejeições sem substituição não são contadas como substituídas e nota retorna null.',
+    });
+  }
+
+  // T22 — Limite maxAttempts exatamente atingido com sucesso
+  {
+    const batch = runControlledBatch({
+      subject: 'ARITMETICA',
+      targetCount: 5,
+      seed: 202622,
+      maxAttempts: 5,
+      maxStructuralPerTemplate: 1,
+      injectFaultsCount: 0,
+      allowDifficultyFlexibility: true,
+    });
+    const passed =
+      batch.summary.batchApproved &&
+      batch.summary.totalAttempts === 5 &&
+      batch.summary.approvedCount === 5 &&
+      !batch.summary.maxAttemptsReached &&
+      batch.summary.unfilledSlotsCount === 0 &&
+      batch.summary.attemptApprovalRatePct === 100 &&
+      batch.summary.batchFillRatePct === 100 &&
+      batch.summary.replacementRatePct === null;
+    results.push({
+      id: 'T22',
+      suite: 'batch',
+      title: 'Limite maxAttempts exatamente atingido com lote completo',
+      objective:
+        'Aprovar o lote quando a última tentativa permitida preenche a última vaga sem erros críticos.',
+      executedInput: 'targetCount=5, maxAttempts=5, injectFaultsCount=0',
+      observedOutput: `Tentativas: ${batch.summary.totalAttempts}/5 | Aprovadas: ${batch.summary.approvedCount}/5 | maxAttemptsReached=${batch.summary.maxAttemptsReached} | substRate=${String(batch.summary.replacementRatePct)}`,
+      passed,
+      verificationNote: 'maxAttemptsReached só é true quando faltam vagas ao atingir o teto.',
+    });
+  }
+
+  // T23 — Zero tentativas e denominadores zero
+  {
+    const batch = runControlledBatch({
+      subject: 'ARITMETICA',
+      targetCount: 5,
+      seed: 202623,
+      maxAttempts: 0,
+      allowDifficultyFlexibility: true,
+    });
+    const passed =
+      batch.configValid &&
+      !batch.summary.batchApproved &&
+      batch.summary.totalAttempts === 0 &&
+      batch.summary.attemptApprovalRatePct === null &&
+      batch.summary.attemptRejectionRatePct === null &&
+      batch.summary.replacementRatePct === null &&
+      batch.summary.batchFillRatePct === 0 &&
+      batch.summary.averageScore === null &&
+      batch.summary.minScore === null &&
+      batch.invariantChecks.every((c) => c.passed);
+    results.push({
+      id: 'T23',
+      suite: 'batch',
+      title: 'Zero tentativas e denominadores zero (sem taxas falsas)',
+      objective:
+        'Retornar null (N/A) quando denominador é zero em vez de fabricar 0% ou NaN.',
+      executedInput: 'targetCount=5, maxAttempts=0',
+      observedOutput: `attemptApproval=${String(batch.summary.attemptApprovalRatePct)} | attemptRejection=${String(batch.summary.attemptRejectionRatePct)} | replacement=${String(batch.summary.replacementRatePct)} | fill=${batch.summary.batchFillRatePct}%`,
+      passed,
+      verificationNote: 'Protege UI, Markdown e JSON contra divisões por zero ou falsas porcentagens.',
+    });
+  }
+
+  // T24 — Quantidade solicitada inválida (0, negativa, acima do limite)
+  {
+    const zeroBatch = runControlledBatch({ targetCount: 0, seed: 202624 });
+    const negBatch = runControlledBatch({ targetCount: -3, seed: 202624 });
+    const overBatch = runControlledBatch({ targetCount: 999, seed: 202624 });
+    const passed =
+      !zeroBatch.configValid &&
+      !zeroBatch.summary.batchApproved &&
+      zeroBatch.summary.totalAttempts === 0 &&
+      !negBatch.configValid &&
+      !negBatch.summary.batchApproved &&
+      !overBatch.configValid &&
+      !overBatch.summary.batchApproved &&
+      overBatch.summary.totalAttempts === 0 &&
+      zeroBatch.invariantChecks.every((c) => c.passed) &&
+      negBatch.invariantChecks.every((c) => c.passed) &&
+      overBatch.invariantChecks.every((c) => c.passed);
+    results.push({
+      id: 'T24',
+      suite: 'batch',
+      title: 'Validação de quantidade solicitada inválida (0, −3, 999)',
+      objective: 'Rejeitar configurações fora de [1, 200] sem executar tentativas nem aprovar lote.',
+      executedInput: 'targetCount=0 ; targetCount=-3 ; targetCount=999',
+      observedOutput: `0→válido:${zeroBatch.configValid} | −3→válido:${negBatch.configValid} | 999→válido:${overBatch.configValid} (0 tentativas em todos)`,
+      passed,
+      verificationNote: 'Evita lotes vazios falsamente aprovados ou estouro de memória em pedidos gigantes.',
+    });
+  }
+
+  // T25 — Diferença entre taxa de aprovação por tentativa e taxa de preenchimento
+  {
+    const batch = runControlledBatch({
+      subject: 'ARITMETICA',
+      targetCount: 4,
+      seed: 202625,
+      maxAttempts: 12,
+      maxStructuralPerTemplate: 1,
+      faultAttemptNumbers: [1, 2, 3],
+      allowDifficultyFlexibility: true,
+    });
+    const expectedAttemptRate = Math.round((4 / 7) * 1000) / 10; // 57.1
+    const expectedRejRate = Math.round((3 / 7) * 1000) / 10; // 42.9
+    const passed =
+      batch.summary.approvedCount === 4 &&
+      batch.summary.totalAttempts === 7 &&
+      batch.summary.attemptApprovalRatePct === expectedAttemptRate &&
+      batch.summary.attemptRejectionRatePct === expectedRejRate &&
+      batch.summary.batchFillRatePct === 100 &&
+      batch.summary.attemptApprovalRatePct !== batch.summary.batchFillRatePct;
+    results.push({
+      id: 'T25',
+      suite: 'batch',
+      title: 'Separação entre taxa por tentativa e preenchimento do lote',
+      objective:
+        'Confirmar que aprovadas/tentativas (57,1%) não se confunde com aprovadas/solicitadas (100,0%).',
+      executedInput: 'targetCount=4 com 3 falhas injetadas (total 7 tentativas)',
+      observedOutput: `Aprovação/tentativa=${batch.summary.attemptApprovalRatePct}% | Rejeição/tentativa=${batch.summary.attemptRejectionRatePct}% | Preenchimento=${batch.summary.batchFillRatePct}%`,
+      passed,
+      verificationNote: 'Elimina ambiguidade de denominadores em relatórios de auditoria.',
+    });
+  }
+
+  // T26 — Consistência exata entre objeto do relatório, Markdown e JSON
+  {
+    const batch = runControlledBatch({
+      subject: 'ARITMETICA',
+      targetCount: 6,
+      seed: 202626,
+      maxAttempts: 24,
+      maxStructuralPerTemplate: 1,
+      injectFaultsCount: 2,
+      allowDifficultyFlexibility: true,
+    });
+    const md = buildAuditMarkdownReport(batch, [], []);
+    const jsonStr = exportBatchToJson(batch, [], []);
+    const parsed = JSON.parse(jsonStr);
+    const sameJson =
+      parsed.batchReport.summary.approvedCount === batch.summary.approvedCount &&
+      parsed.batchReport.summary.totalAttempts === batch.summary.totalAttempts &&
+      parsed.batchReport.summary.rejectedCount === batch.summary.rejectedCount &&
+      parsed.batchReport.summary.replacedCount === batch.summary.replacedCount &&
+      parsed.batchReport.summary.attemptApprovalRatePct === batch.summary.attemptApprovalRatePct &&
+      parsed.batchReport.summary.batchFillRatePct === batch.summary.batchFillRatePct;
+    const sameMd =
+      md.includes(`| Quantidade solicitada | vagas finais pedidas | ${batch.summary.requestedCount} |`) &&
+      md.includes(`| Total aprovadas no lote final | primeira avaliação + substitutas | ${batch.summary.approvedCount} |`) &&
+      md.includes(`| Substituições concluídas e revalidadas | vagas rejeitadas efetivamente preenchidas | ${batch.summary.replacedCount} |`);
+    const passed = sameJson && sameMd;
+    results.push({
+      id: 'T26',
+      suite: 'integration',
+      title: 'Coerência entre objeto do relatório, Markdown e JSON',
+      objective:
+        'Garantir que os mesmos contadores e taxas exatas aparecem no relatório bruto, Markdown e JSON.',
+      executedInput: 'Lote de 6 questões com 2 falhas (seed 202626) exportado em MD e JSON',
+      observedOutput: `Paridade JSON=${sameJson ? 'OK' : 'FALHOU'} | Paridade Markdown=${sameMd ? 'OK' : 'FALHOU'}`,
+      passed,
+      verificationNote: 'Fonte única de verdade derivada diretamente de BatchAuditReport.summary.',
+    });
+  }
+
+  // T27 — Reprodutibilidade determinística completa (fingerprint completo)
+  {
+    const cfg = {
+      subject: 'ARITMETICA' as const,
+      targetCount: 8,
+      seed: 202627,
+      maxAttempts: 35,
+      maxStructuralPerTemplate: 1,
+      injectFaultsCount: 2,
+      allowDifficultyFlexibility: true,
+    };
+    const r1 = runControlledBatch(cfg);
+    const r2 = runControlledBatch(cfg);
+    const fp1 = buildDeterministicReportFingerprint(r1);
+    const fp2 = buildDeterministicReportFingerprint(r2);
+    const passed = fp1 === fp2 && r1.summary.replacedCount === 2;
+    results.push({
+      id: 'T27',
+      suite: 'integration',
+      title: 'Reprodutibilidade determinística completa (incluindo substituições)',
+      objective:
+        'Verificar que mesma seed + mesma config gera ordem, IDs, rejeições, substituições e métricas idênticas.',
+      executedInput: 'Duas execuções de 8 questões com 2 falhas (seed 202627)',
+      observedOutput: `Fingerprints idênticos (excl. duração/timestamp): ${fp1 === fp2 ? 'Sim' : 'Não'} (${fp1.length} chars)`,
+      passed,
+      verificationNote: 'Tempo de execução e timestamp ficam isolados da igualdade determinística.',
+    });
+  }
+
+  // T28 — Diversidade real entre seeds distintas
+  {
+    const b1 = runControlledBatch({
+      subject: 'ARITMETICA',
+      targetCount: 10,
+      seed: 202601,
+      maxStructuralPerTemplate: 1,
+      allowDifficultyFlexibility: true,
+    });
+    const b2 = runControlledBatch({
+      subject: 'ARITMETICA',
+      targetCount: 10,
+      seed: 202699,
+      maxStructuralPerTemplate: 1,
+      allowDifficultyFlexibility: true,
+    });
+    const seq1 = b1.items.map((it) => it.question.templateId).join(',');
+    const seq2 = b2.items.map((it) => it.question.templateId).join(',');
+    const keys1 = new Set(b1.items.map((it) => buildExactInstanceKey(it.question)));
+    const exactOverlap = b2.items.filter((it) => keys1.has(buildExactInstanceKey(it.question))).length;
+    const passed = seq1 !== seq2 && exactOverlap < 10;
+    results.push({
+      id: 'T28',
+      suite: 'integration',
+      title: 'Diversidade observada entre sementes distintas',
+      objective:
+        'Confirmar que sementes diferentes alteram a seleção estrutural e os parâmetros sem colapsar para o mesmo lote.',
+      executedInput: 'Seed 202601 vs. Seed 202699 (10 questões cada)',
+      observedOutput: `Sequências distintas: ${seq1 !== seq2 ? 'Sim' : 'Não'} | Sobreposição exata: ${exactOverlap}/10`,
+      passed,
+      verificationNote: 'Mede diversidade real observada sem prometer zero sobreposição entre catálogos finitos.',
+    });
+  }
+
+  // T29 — Estrutura equivalente escrita de maneiras diferentes
+  {
+    const rng = createSeededRng(2929);
+    const q1 = buildQuestionFromTemplate({
+      templateId: 'TPL_SIGNED_POWERS',
+      id: 'Q-SKELETON-1',
+      seedUsed: 2929,
+      rng,
+    });
+    const altExpr = q1.mathRepresentation
+      .replace(/−/g, '-')
+      .replace(/·/g, '*')
+      .replace(/\s+/g, '')
+      .replace(/\d+/g, (m) => String(Number(m) + 1));
+    const q2Variant: MathQuestion = {
+      ...q1,
+      id: 'Q-SKELETON-2',
+      statement: `Determine o valor exato da expressão numérica: ${altExpr}.`,
+      canonicalSignature: 'ARI-02::CUSTOM_ALIAS_SIG',
+      parameters: { ...q1.parameters, a: Number(q1.parameters.a) + 1 },
+      mathRepresentation: altExpr,
+      spec: { kind: 'expr_ast', expression: altExpr, expectedFormat: 'integer' },
+    };
+    const sk1 = buildStructuralExpressionSkeleton(q1.mathRepresentation);
+    const sk2 = buildStructuralExpressionSkeleton(q2Variant.mathRepresentation);
+    const check = checkCandidateAgainstPool(q2Variant, [q1], 1);
+    const passed =
+      sk1 === sk2 &&
+      !check.allowed &&
+      check.level === 'structural' &&
+      check.comparisonRule === 'STRUCTURAL_EXPRESSION_SKELETON';
+    results.push({
+      id: 'T29',
+      suite: 'integration',
+      title: 'Estrutura equivalente escrita com notação diferente',
+      objective:
+        'Detectar repetição estrutural quando duas expressões têm o mesmo esqueleto algébrico com notação/assinatura diferente.',
+      executedInput: `Expr A: "${q1.mathRepresentation}" vs. Expr B: "${q2Variant.mathRepresentation}" (assinatura e enunciado alterados)`,
+      observedOutput: `Esqueleto A="${sk1}" === B="${sk2}" | Bloqueada=${!check.allowed} | Regra=${check.comparisonRule}`,
+      passed,
+      verificationNote: 'Normalização simbólica impede burlar anti-repetição trocando operadores Unicode/ASCII.',
+    });
+  }
+
+  // T30 — Equivalência matemática em formatos diferentes (fração, decimal, porcentagem)
+  {
+    const pFrac1 = parseOptionValue('1/2');
+    const pFrac2 = parseOptionValue('2/4');
+    const pDec = parseOptionValue('0,5');
+    const pPct = parseOptionValue('50%');
+    const allEqual =
+      pFrac1 !== null &&
+      pFrac2 !== null &&
+      pDec !== null &&
+      pPct !== null &&
+      pFrac1.rational.equals(pFrac2.rational) &&
+      pFrac1.rational.equals(pDec.rational) &&
+      pFrac1.rational.equals(pPct.rational);
+    const passed = allEqual;
+    results.push({
+      id: 'T30',
+      suite: 'unit',
+      title: 'Equivalência matemática entre 1/2, 2/4, 0,5 e 50%',
+      objective:
+        'Garantir redução canônica idêntica para representações equivalentes em fração, decimal e percentual.',
+      executedInput: 'parseOptionValue("1/2"), "2/4", "0,5", "50%"',
+      observedOutput: `1/2=${pFrac1?.rational.toFractionString()}, 2/4=${pFrac2?.rational.toFractionString()}, 0,5=${pDec?.rational.toFractionString()}, 50%=${pPct?.rational.toFractionString()}`,
+      passed,
+      verificationNote: 'Base canônica para bloqueio de distratores numericamente equivalentes.',
+    });
+  }
+
+  // T31 — Proteção contra overflow de inteiro seguro e expoente excessivo
+  {
+    let lcmOverflowCaught = false;
+    let powOverflowCaught = false;
+    try {
+      lcm(1_000_000_000, 1_000_000_007);
+    } catch (e) {
+      if (e instanceof MathDomainError && e.code === 'PARAMETRO_INVALIDO') {
+        lcmOverflowCaught = true;
+      }
+    }
+    try {
+      new Rational(2, 1).pow(600);
+    } catch (e) {
+      if (e instanceof MathDomainError && e.code === 'PARAMETRO_INVALIDO') {
+        powOverflowCaught = true;
+      }
+    }
+    const passed = lcmOverflowCaught && powOverflowCaught;
+    results.push({
+      id: 'T31',
+      suite: 'unit',
+      title: 'Proteção contra overflow e expoente excessivo',
+      objective:
+        'Bloquear resultados acima de MAX_SAFE_INTEGER em lcm() e expoentes |exp| > 500 em Rational.pow().',
+      executedInput: 'lcm(10⁹, 10⁹+7) ; new Rational(2, 1).pow(600)',
+      observedOutput: `lcm overflow: ${lcmOverflowCaught ? 'PARAMETRO_INVALIDO (bloqueado)' : 'falhou'} | pow(600): ${powOverflowCaught ? 'PARAMETRO_INVALIDO (bloqueado)' : 'falhou'}`,
+      passed,
+      verificationNote: 'Evita perda silenciosa de precisão ou consumo excessivo de memória em BigInt.',
+    });
+  }
+
+  // T32 — Rubrica de dificuldade nos níveis 1–5 e sensibilidade à complexidade da instância
+  {
+    const rng = createSeededRng(3232);
+    const baseQ = buildQuestionFromTemplate({
+      templateId: 'TPL_SIGNED_TEMP_DELTA',
+      id: 'Q-DIFF-BASE',
+      seedUsed: 3232,
+      rng,
+    });
+    const lvl1 = evaluateMathDifficultyRubric({
+      ...baseQ,
+      spec: { kind: 'expr_ast', expression: '2 + 3', expectedFormat: 'integer' },
+      parameters: { a: 2, b: 3 },
+      mathRepresentation: '2 + 3',
+      stepByStep: ['Somar 2 e 3.'],
+      domainConstraints: ['Inteiros positivos'],
+      parameterConstraints: ['a > 0'],
+    });
+    const lvl2 = evaluateMathDifficultyRubric({
+      ...baseQ,
+      spec: { kind: 'expr_ast', expression: '25 - 3 * 4 + 5', expectedFormat: 'integer' },
+      parameters: { a: 25, b: 3, c: 4, d: 5 },
+      mathRepresentation: '25 - 3 * 4 + 5',
+      stepByStep: ['Multiplicar 3 por 4.', 'Subtrair de 25 e somar 5.'],
+      domainConstraints: ['Inteiros'],
+      parameterConstraints: ['Precedência padrão'],
+    });
+    const lvl3 = evaluateMathDifficultyRubric(baseQ);
+    const lvl4Q = buildQuestionFromTemplate({
+      templateId: 'TPL_SIGNED_POWERS',
+      id: 'Q-DIFF-L4',
+      seedUsed: 3232,
+      rng,
+    });
+    const lvl4 = evaluateMathDifficultyRubric(lvl4Q);
+    const lvl5 = evaluateMathDifficultyRubric({
+      ...lvl4Q,
+      spec: {
+        kind: 'expr_ast',
+        expression: '(-120)^2 / (-350) + |-245 - 180| * (3/7 - 5/11) - (-15)^3',
+        expectedFormat: 'fraction',
+      },
+      parameters: { a: -120, b: -350, c: -245, d: 180, e: -15 },
+      mathRepresentation: '(-120)^2 / (-350) + |-245 - 180| * (3/7 - 5/11) - (-15)^3',
+      stepByStep: ['1', '2', '3', '4', '5', '6'],
+      domainConstraints: ['c1', 'c2', 'c3', 'c4'],
+      parameterConstraints: ['p1', 'p2', 'p3'],
+    });
+    const lowConf = evaluateMathDifficultyRubric({
+      ...baseQ,
+      stepByStep: [],
+      domainConstraints: [],
+      parameterConstraints: [],
+    });
+    const passed =
+      lvl1.estimated === 1 &&
+      lvl2.estimated === 2 &&
+      lvl3.estimated === 3 &&
+      lvl4.estimated === 4 &&
+      lvl5.estimated === 5 &&
+      lowConf.confidence === 'baixa_confianca' &&
+      lvl3.empiricalDifficultyStatus.includes('Não medida');
+    results.push({
+      id: 'T32',
+      suite: 'integration',
+      title: 'Fronteiras da rubrica de dificuldade (níveis 1–5) e baixa confiança',
+      objective:
+        'Confirmar cobertura real dos 5 níveis conforme complexidade da instância e sinalização de baixa confiança.',
+      executedInput: '5 instâncias crescentes (níveis 1 a 5) + instância sem etapas/restrições',
+      observedOutput: `Níveis=${lvl1.estimated}(${lvl1.factors.rawTotal}pt), ${lvl2.estimated}(${lvl2.factors.rawTotal}pt), ${lvl3.estimated}(${lvl3.factors.rawTotal}pt), ${lvl4.estimated}(${lvl4.factors.rawTotal}pt), ${lvl5.estimated}(${lvl5.factors.rawTotal}pt) | Sem evidência=${lowConf.confidence}`,
+      passed,
+      verificationNote: 'Rubrica varia dinamicamente nos 5 níveis e registra ausência de calibração empírica.',
+    });
+  }
+
+  // T33 — Rejeição de armadilha baseada em ambiguidade ou múltiplas respostas defensáveis
+  {
+    const rng = createSeededRng(3333);
+    const q = buildQuestionFromTemplate({
+      templateId: 'TPL_PCT_CHAIN',
+      id: 'Q-TRAP-AMB',
+      seedUsed: 3333,
+      rng,
+    });
+    const sol = independentSolve(q.spec);
+    const resAmb = validateConceptualTrap(q, sol.canonicalRational, sol.unit, {
+      hasTextAmbiguity: true,
+    });
+    const resMulti = validateConceptualTrap(q, sol.canonicalRational, sol.unit, {
+      hasMultipleDefensibleAnswers: true,
+    });
+    const passed =
+      !resAmb.proven &&
+      resAmb.estimatedSubtlety === 0 &&
+      !resMulti.proven &&
+      resMulti.estimatedSubtlety === 0;
+    results.push({
+      id: 'T33',
+      suite: 'integration',
+      title: 'Rejeição de armadilha ambígua ou com múltiplas respostas',
+      objective:
+        'Garantir que ambiguidade textual ou múltiplas respostas defensáveis invalidam a armadilha (sutileza 0).',
+      executedInput: 'validateConceptualTrap() com hasTextAmbiguity=true e hasMultipleDefensibleAnswers=true',
+      observedOutput: `Ambiguidade: provada=${resAmb.proven}, sutileza=${resAmb.estimatedSubtlety} | Múltiplas: provada=${resMulti.proven}, sutileza=${resMulti.estimatedSubtlety}`,
+      passed,
+      verificationNote: 'Armadilhas legítimas exigem enunciado inequívoco e resposta única.',
+    });
+  }
+
+  // T34 — Critérios verificáveis de sutileza de armadilha (sensível aos distratores)
+  {
+    const rng = createSeededRng(3434);
+    const q = buildQuestionFromTemplate({
+      templateId: 'TPL_PCT_CHAIN',
+      id: 'Q-TRAP-SUBT',
+      seedUsed: 3434,
+      rng,
+    });
+    const sol = independentSolve(q.spec);
+    const fullCheck = validateConceptualTrap(q, sol.canonicalRational, sol.unit);
+    const degradedQ: MathQuestion = {
+      ...q,
+      options: q.options.map((o) =>
+        o.isCorrect
+          ? o
+          : {
+              ...o,
+              generatedByErrorRoute: false,
+              simulatedErrorRoute: '',
+            }
+      ),
+    };
+    const degradedCheck = validateConceptualTrap(degradedQ, sol.canonicalRational, sol.unit);
+    const passed =
+      fullCheck.proven &&
+      fullCheck.estimatedSubtlety >= 4 &&
+      degradedCheck.estimatedSubtlety < fullCheck.estimatedSubtlety &&
+      degradedCheck.subtletyBreakdown.supportedByMultipleErrorRoutes === 0;
+    results.push({
+      id: 'T34',
+      suite: 'integration',
+      title: 'Sutileza de armadilha calculada por critérios verificáveis',
+      objective:
+        'Confirmar que a remoção das rotas de erro dos distratores reduz a pontuação de sutileza (sem atribuição fixa 4/5).',
+      executedInput: 'TPL_PCT_CHAIN completo vs. sem rotas de erro nos distratores',
+      observedOutput: `Completo: ${fullCheck.estimatedSubtlety}/5 | Sem rotas: ${degradedCheck.estimatedSubtlety}/5 (suporte=${degradedCheck.subtletyBreakdown.supportedByMultipleErrorRoutes})`,
+      passed,
+      verificationNote: 'Sutileza soma 5 critérios explícitos registrados em trapValidation.subtletyBreakdown.',
+    });
+  }
+
+  // T35 — Versionamento JSON: versão incompatível rejeitada e campos desconhecidos preservados
+  {
+    const batch = runControlledBatch({
+      subject: 'ARITMETICA',
+      targetCount: 3,
+      seed: 202635,
+      allowDifficultyFlexibility: true,
+    });
+    const validJson = exportBatchToJson(batch, [], []);
+    const parsedObj = JSON.parse(validJson) as Record<string, unknown>;
+    const withUnknown = JSON.stringify(
+      { ...parsedObj, externalAuditTag: 'QA-2026', customMeta: { reviewer: 'local' } },
+      null,
+      2
+    );
+    const rtUnknown = importAndValidateBatchJson(withUnknown);
+
+    const badVersionJson = JSON.stringify({ ...parsedObj, schemaVersion: '9.9.9' }, null, 2);
+    const rtBadVersion = importAndValidateBatchJson(badVersionJson);
+
+    const passed =
+      rtUnknown.valid &&
+      rtUnknown.lossless &&
+      rtUnknown.unknownFieldsPreserved.includes('externalAuditTag') &&
+      rtUnknown.unknownFieldsPreserved.includes('customMeta') &&
+      !rtBadVersion.valid &&
+      rtBadVersion.message.includes('incompatível');
+    results.push({
+      id: 'T35',
+      suite: 'integration',
+      title: 'Versionamento JSON e preservação de campos desconhecidos',
+      objective:
+        'Rejeitar schemaVersion incompatível com mensagem clara e preservar campos extras seguros no round-trip.',
+      executedInput: 'JSON v2.1.0 com campos extras vs. JSON com schemaVersion="9.9.9"',
+      observedOutput: `Extras preservados: [${rtUnknown.unknownFieldsPreserved.join(', ')}] (lossless=${rtUnknown.lossless}) | v9.9.9 bloqueada: ${!rtBadVersion.valid}`,
+      passed,
+      verificationNote: 'Garante compatibilidade futura sem corromper extensões externas seguras.',
+    });
+  }
+
+  // T36 — Integridade das 10 invariantes em cenários variados (limpo, falhas, parcial, estresse)
+  {
+    const clean = runControlledBatch({ targetCount: 10, seed: 202636, allowDifficultyFlexibility: true });
+    const faults = runControlledBatch({
+      targetCount: 6,
+      seed: 202636,
+      faultAttemptNumbers: [1, 2, 4],
+      allowDifficultyFlexibility: true,
+    });
+    const partial = runControlledBatch({
+      targetCount: 6,
+      seed: 202636,
+      maxAttempts: 3,
+      allowDifficultyFlexibility: true,
+    });
+    const stress = runStress50Batch(202650);
+
+    const allOk = [clean, faults, partial, stress].every((rep) => {
+      const checks = validateBatchMetricInvariants(rep);
+      return checks.length === 10 && checks.every((c) => c.passed);
+    });
+    results.push({
+      id: 'T36',
+      suite: 'batch',
+      title: 'Integridade das 10 invariantes em lotes limpo, falhas, parcial e estresse 50q',
+      objective:
+        'Confirmar que todas as 10 invariantes matemáticas de contadores, vagas e taxas passam nos 4 perfis de lote.',
+      executedInput: 'Lote 10q limpo + 6q com falhas consecutivas + 6q parcial (maxAttempts=3) + 50q estresse',
+      observedOutput: allOk
+        ? '40/40 verificações de invariantes aprovadas (10/10 em cada perfil de lote).'
+        : 'Falha em invariante detectada.',
+      passed: allOk,
+      verificationNote: 'Impede divergências internas de contagem antes da renderização ou exportação.',
+    });
+  }
+
+  return results;
+}
+
+/**
+ * Asynchronous execution & responsiveness tests (A01–A03).
+ * Verifies sync/async deterministic parity, real monotonic progress events, and safe cancellation.
+ */
+export async function runAsyncExecutionTests(): Promise<TechnicalTestResult[]> {
+  const results: TechnicalTestResult[] = [];
+
+  // A01 — Paridade determinística bit-a-bit entre execução síncrona e assíncrona
+  {
+    const cfg = {
+      subject: 'ARITMETICA' as const,
+      targetCount: 10,
+      seed: 202641,
+      maxAttempts: 40,
+      maxStructuralPerTemplate: 1,
+      injectFaultsCount: 2,
+      allowDifficultyFlexibility: true,
+    };
+    const syncRep = runControlledBatch(cfg);
+    const asyncRep = await runControlledBatchAsync(cfg, { chunkSize: 2 });
+    const fpSync = buildDeterministicReportFingerprint(syncRep);
+    const fpAsync = buildDeterministicReportFingerprint(asyncRep);
+    const passed = fpSync === fpAsync && asyncRep.summary.batchApproved;
+    results.push({
+      id: 'A01',
+      suite: 'integration',
+      title: 'Paridade determinística entre motor síncrono e assíncrono',
+      objective:
+        'Confirmar que runControlledBatchAsync produz resultado idêntico ao runControlledBatch para a mesma seed.',
+      executedInput: '10 questões com 2 falhas injetadas (seed 202641, chunkSize=2)',
+      observedOutput: `Fingerprint síncrono === assíncrono: ${fpSync === fpAsync ? 'Sim' : 'Não'} (${asyncRep.summary.approvedCount}/10 aprovadas)`,
+      passed,
+      verificationNote: 'Ambos compartilham exatamente createControlledBatchStepper().',
+    });
+  }
+
+  // A02 — Emissão real e monotônica de eventos de progresso
+  {
+    const events: BatchProgressEvent[] = [];
+    const rep = await runControlledBatchAsync(
+      {
+        subject: 'ARITMETICA',
+        targetCount: 10,
+        seed: 202642,
+        maxAttempts: 40,
+        maxStructuralPerTemplate: 1,
+        allowDifficultyFlexibility: true,
+      },
+      {
+        chunkSize: 2,
+        onProgress: (ev) => events.push(ev),
+      }
+    );
+    let monotonic = true;
+    for (let i = 1; i < events.length; i++) {
+      if (events[i].attempts < events[i - 1].attempts) monotonic = false;
+    }
+    const passed = events.length >= 4 && monotonic && rep.summary.approvedCount === 10;
+    results.push({
+      id: 'A02',
+      suite: 'integration',
+      title: 'Emissão real e monotônica de progresso assíncrono',
+      objective:
+        'Confirmar que o corredor assíncrono libera o event loop e reporta progresso crescente por tentativa.',
+      executedInput: 'runControlledBatchAsync(10 questões, chunkSize=2) com listener onProgress',
+      observedOutput: `${events.length} eventos recebidos | monotônico=${monotonic} | último: ${events[events.length - 1]?.detail ?? 'N/A'}`,
+      passed,
+      verificationNote: 'Garante barra de progresso real sem travar a interface principal.',
+    });
+  }
+
+  // A03 — Cancelamento seguro via AbortController
+  {
+    const controller = new AbortController();
+    let cancelledCaught = false;
+    let eventsBeforeCancel = 0;
+    try {
+      await runControlledBatchAsync(
+        {
+          subject: 'ARITMETICA',
+          targetCount: 50,
+          seed: 202643,
+          maxAttempts: 250,
+          maxStructuralPerTemplate: 3,
+          allowDifficultyFlexibility: true,
+        },
+        {
+          chunkSize: 2,
+          signal: controller.signal,
+          onProgress: (ev) => {
+            eventsBeforeCancel++;
+            if (ev.attempts >= 4) {
+              controller.abort();
+            }
+          },
+        }
+      );
+    } catch (e) {
+      if (e instanceof BatchCancelledError) cancelledCaught = true;
+    }
+    const passed = cancelledCaught && eventsBeforeCancel >= 2 && eventsBeforeCancel < 25;
+    results.push({
+      id: 'A03',
+      suite: 'integration',
+      title: 'Cancelamento seguro durante operação longa (AbortController)',
+      objective:
+        'Interromper geração longa de 50 questões de forma limpa sem travar ou deixar estado inconsistente.',
+      executedInput: 'runControlledBatchAsync(50 questões) abortado ao atingir 4 tentativas',
+      observedOutput: `BatchCancelledError capturado: ${cancelledCaught ? 'Sim' : 'Não'} após ${eventsBeforeCancel} atualizações de progresso`,
+      passed,
+      verificationNote: 'Valida o botão Cancelar em lotes longos e bateria de 10 sementes.',
     });
   }
 

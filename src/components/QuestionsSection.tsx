@@ -208,6 +208,14 @@ export function QuestionsSection({
                     <span className="font-mono font-semibold text-slate-900 tabular-nums">
                       {String(idx + 1).padStart(2, '0')}. {q.id}
                     </span>
+                    {item.slotIndex !== undefined && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono text-slate-500">
+                          Vaga #{item.slotIndex} / Tent. #{item.attemptNumber ?? '-'}
+                        </span>
+                      </>
+                    )}
                     <span aria-hidden="true">·</span>
                     <span className="font-mono font-medium text-slate-700">{q.familyCode}</span>
                     <span aria-hidden="true">·</span>
@@ -462,7 +470,11 @@ export function QuestionsSection({
                                 <p className="text-slate-600 mt-0.5 leading-relaxed">
                                   {item.difficultyEvaluation.rationale}
                                 </p>
-                                <p className="text-[11px] text-slate-500 mt-1">
+                                <p className="text-[11px] font-mono text-slate-500 mt-1">
+                                  Confiança: {item.difficultyEvaluation.confidence} · Status:{' '}
+                                  {item.difficultyEvaluation.empiricalDifficultyStatus}
+                                </p>
+                                <p className="text-[11px] text-slate-500 mt-0.5">
                                   {item.difficultyEvaluation.disclaimer}
                                 </p>
                               </div>
@@ -473,6 +485,9 @@ export function QuestionsSection({
                                 </div>
                                 <p className="text-slate-600 mt-0.5 leading-relaxed">
                                   {q.trapDifficultyJustification}
+                                </p>
+                                <p className="text-[11px] font-mono text-slate-500 mt-1">
+                                  Critérios: reprod={item.trapValidation.subtletyBreakdown.reproducibleAndDistinct} · distr={item.trapValidation.subtletyBreakdown.plausibleDistractor} · etapa={item.trapValidation.subtletyBreakdown.nonTrivialConceptualStep} · rotas={item.trapValidation.subtletyBreakdown.supportedByMultipleErrorRoutes} · multicam={item.trapValidation.subtletyBreakdown.multiLayerOrHighDiscrimination}
                                 </p>
                               </div>
                             </div>

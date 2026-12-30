@@ -1,21 +1,54 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BrowserLaunchMenu } from './components/BrowserLaunchMenu';
 import { ExportSection } from './components/ExportSection';
 import { OverviewSection } from './components/OverviewSection';
 import { QuestionsSection } from './components/QuestionsSection';
 import { ReferencesSection } from './components/ReferencesSection';
 import { TechnicalTestsSection } from './components/TechnicalTestsSection';
+import {
+  BatchCancelledError,
+  BatchProgressEvent,
+  runControlledBatchAsync,
+  runMultiSeedStabilityAsync,
+  runStress50BatchAsync,
+} from './math/asyncRunner';
 import { runReferenceCasesVerification } from './math/referenceCases';
 import { buildAuditMarkdownReport, exportBatchToJson } from './math/reportMarkdown';
-import { runTechnicalTestSuite, runUnitAndPropertyTests } from './math/technicalTests';
-import { BatchAuditReport, MultiSeedStabilityReport } from './math/types';
 import {
-  runControlledBatch,
-  runMultiSeedStabilitySuite,
-  runStress50Batch,
-} from './math/validator';
+  runAsyncExecutionTests,
+  runTechnicalTestSuite,
+  runUnitAndPropertyTests,
+} from './math/technicalTests';
+import { BatchAuditReport, MultiSeedStabilityReport, TechnicalTestResult } from './math/types';
+import { runControlledBatch } from './math/validator';
 
 type ActiveTab = 'overview' | 'questions' | 'references' | 'technical' | 'export';
+
+export interface ActiveJobState {
+  label: string;
+  completed: number;
+  total: number;
+  detail: string;
+}
+
+export interface JobStatusNotice {
+  kind: 'cancelled' | 'error';
+  message: string;
+}
+
+function buildDefaultBatchConfig(seed: number, injectFaultsCount: number, targetCount: number) {
+  return {
+    subject: 'ARITMETICA' as const,
+    targetCount,
+    seed,
+    requestedMathDifficulty: 3,
+    requestedTrapDifficulty: 4,
+    maxAttempts: Math.max(targetCount * 4, 40),
+    maxStructuralPerTemplate: targetCount <= 18 ? 1 : 3,
+    injectFaultsCount,
+    allowDifficultyFlexibility: true,
+  };
+}
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
@@ -26,27 +59,29 @@ export default function App() {
   const [seed, setSeed] = useState(202601);
   const [injectFaultsCount, setInjectFaultsCount] = useState(0);
   const [targetCount, setTargetCount] = useState(10);
-  const [isBusy, setIsBusy] = useState(false);
+
+  const [report, setReport] = useState<BatchAuditReport>(() =>
+    runControlledBatch(buildDefaultBatchConfig(202601, 0, 10))
+  );
+
+  const [activeJob, setActiveJob] = useState<ActiveJobState | null>(null);
+  const [jobStatus, setJobStatus] = useState<JobStatusNotice | null>(null);
   const [techRunTick, setTechRunTick] = useState(0);
 
   const [stress50Report, setStress50Report] = useState<BatchAuditReport | null>(null);
   const [multiSeedReport, setMultiSeedReport] = useState<MultiSeedStabilityReport | null>(null);
+  const [asyncTests, setAsyncTests] = useState<TechnicalTestResult[]>([]);
 
-  const report = useMemo(
-    () =>
-      runControlledBatch({
-        subject: 'ARITMETICA',
-        targetCount,
-        seed,
-        requestedMathDifficulty: 3,
-        requestedTrapDifficulty: 4,
-        maxAttempts: Math.max(targetCount * 4, 40),
-        maxStructuralPerTemplate: targetCount <= 18 ? 1 : 3,
-        injectFaultsCount,
-        allowDifficultyFlexibility: true,
-      }),
-    [seed, injectFaultsCount, targetCount]
-  );
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const runningRef = useRef(false);
+
+  const isBusy = activeJob !== null;
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   const referenceCases = useMemo(() => runReferenceCasesVerification(), []);
 
@@ -60,9 +95,23 @@ export default function App() {
     return runUnitAndPropertyTests();
   }, [techRunTick]);
 
+  useEffect(() => {
+    let active = true;
+    runAsyncExecutionTests()
+      .then((res) => {
+        if (active) setAsyncTests(res);
+      })
+      .catch(() => {
+        if (active) setAsyncTests([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [techRunTick]);
+
   const allTestsForExport = useMemo(
-    () => [...unitTests, ...technicalTests],
-    [unitTests, technicalTests]
+    () => [...unitTests, ...technicalTests, ...asyncTests],
+    [unitTests, technicalTests, asyncTests]
   );
 
   const markdownReport = useMemo(
@@ -89,28 +138,155 @@ export default function App() {
     [report, referenceCases, allTestsForExport, stress50Report, multiSeedReport]
   );
 
-  const handleGenerateWithSeed = (nextSeed: number, nextFaults: number, nextTarget: number) => {
-    setIsBusy(true);
-    setSeed(nextSeed);
-    setInjectFaultsCount(nextFaults);
-    setTargetCount(nextTarget);
-    setIsBusy(false);
-  };
+  const handleCancelJob = useCallback(() => {
+    abortControllerRef.current?.abort();
+  }, []);
 
-  const handleRunStress50 = () => {
-    setIsBusy(true);
-    const result = runStress50Batch(seed + 50);
-    setStress50Report(result);
-    setIsBusy(false);
-  };
+  const updateProgress = useCallback((label: string, ev: BatchProgressEvent) => {
+    setActiveJob({
+      label,
+      completed: ev.completed,
+      total: Math.max(1, ev.total),
+      detail: ev.detail,
+    });
+  }, []);
 
-  const handleRunMultiSeed = () => {
-    setIsBusy(true);
+  const handleGenerateWithSeed = useCallback(
+    async (nextSeed: number, nextFaults: number, nextTarget: number) => {
+      if (runningRef.current) return;
+      runningRef.current = true;
+      setJobStatus(null);
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      const label =
+        nextFaults > 0
+          ? `Gerando ${nextTarget} questões com ${nextFaults} falhas (seed ${nextSeed})`
+          : `Gerando lote de ${nextTarget} questões (seed ${nextSeed})`;
+
+      setActiveJob({
+        label,
+        completed: 0,
+        total: Math.max(1, nextTarget),
+        detail: 'Preparando execução assíncrona...',
+      });
+
+      try {
+        const nextReport = await runControlledBatchAsync(
+          buildDefaultBatchConfig(nextSeed, nextFaults, nextTarget),
+          {
+            signal: controller.signal,
+            chunkSize: 2,
+            onProgress: (ev) => updateProgress(label, ev),
+          }
+        );
+        setSeed(nextSeed);
+        setInjectFaultsCount(nextFaults);
+        setTargetCount(nextTarget);
+        setReport(nextReport);
+      } catch (err) {
+        if (err instanceof BatchCancelledError) {
+          setJobStatus({
+            kind: 'cancelled',
+            message: `Execução cancelada com segurança (${label}). O lote anterior permanece intacto.`,
+          });
+        } else {
+          setJobStatus({
+            kind: 'error',
+            message: `Falha ao gerar lote: ${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
+      } finally {
+        runningRef.current = false;
+        abortControllerRef.current = null;
+        setActiveJob(null);
+      }
+    },
+    [updateProgress]
+  );
+
+  const handleRunStress50 = useCallback(async () => {
+    if (runningRef.current) return;
+    runningRef.current = true;
+    setJobStatus(null);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    const stressSeed = seed + 50;
+    const label = `Lote de estresse de 50 questões (seed ${stressSeed})`;
+    setActiveJob({
+      label,
+      completed: 0,
+      total: 50,
+      detail: 'Iniciando estresse assíncrono de 50 questões...',
+    });
+
+    try {
+      const result = await runStress50BatchAsync(stressSeed, {
+        signal: controller.signal,
+        chunkSize: 3,
+        onProgress: (ev) => updateProgress(label, ev),
+      });
+      setStress50Report(result);
+    } catch (err) {
+      if (err instanceof BatchCancelledError) {
+        setJobStatus({
+          kind: 'cancelled',
+          message: 'Execução do lote de estresse (50 questões) cancelada pelo usuário.',
+        });
+      } else {
+        setJobStatus({
+          kind: 'error',
+          message: `Erro no lote de 50 questões: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    } finally {
+      runningRef.current = false;
+      abortControllerRef.current = null;
+      setActiveJob(null);
+    }
+  }, [seed, updateProgress]);
+
+  const handleRunMultiSeed = useCallback(async () => {
+    if (runningRef.current) return;
+    runningRef.current = true;
+    setJobStatus(null);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     const seeds = Array.from({ length: 10 }, (_, i) => seed + i);
-    const result = runMultiSeedStabilitySuite(seeds);
-    setMultiSeedReport(result);
-    setIsBusy(false);
-  };
+    const label = `Bateria multi-sementes (${seeds[0]}–${seeds[seeds.length - 1]})`;
+    setActiveJob({
+      label,
+      completed: 0,
+      total: 11,
+      detail: 'Iniciando 10 lotes de 10 questões + verificação de determinismo...',
+    });
+
+    try {
+      const result = await runMultiSeedStabilityAsync(seeds, {
+        signal: controller.signal,
+        onProgress: (ev) => updateProgress(label, ev),
+      });
+      setMultiSeedReport(result);
+    } catch (err) {
+      if (err instanceof BatchCancelledError) {
+        setJobStatus({
+          kind: 'cancelled',
+          message: 'Bateria multi-sementes cancelada pelo usuário.',
+        });
+      } else {
+        setJobStatus({
+          kind: 'error',
+          message: `Erro na bateria multi-sementes: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    } finally {
+      runningRef.current = false;
+      abortControllerRef.current = null;
+      setActiveJob(null);
+    }
+  }, [seed, updateProgress]);
 
   const navItems: Array<{ id: ActiveTab; label: string }> = [
     { id: 'overview', label: 'Resumo' },
@@ -193,6 +369,9 @@ export default function App() {
             multiSeedReport={multiSeedReport}
             seed={seed}
             isBusy={isBusy}
+            activeJob={activeJob}
+            jobStatus={jobStatus}
+            onCancelJob={handleCancelJob}
             onGenerateWithSeed={handleGenerateWithSeed}
             onRunStress50={handleRunStress50}
             onRunMultiSeed={handleRunMultiSeed}
@@ -221,9 +400,14 @@ export default function App() {
           <TechnicalTestsSection
             technicalTests={technicalTests}
             unitTests={unitTests}
+            asyncTests={asyncTests}
             stress50Report={stress50Report}
             multiSeedReport={multiSeedReport}
             initialSubTab={testsSubTab}
+            isBusy={isBusy}
+            activeJob={activeJob}
+            jobStatus={jobStatus}
+            onCancelJob={handleCancelJob}
             onRerunSuites={() => setTechRunTick((t) => t + 1)}
             onRunStress50={handleRunStress50}
             onRunMultiSeed={handleRunMultiSeed}
@@ -239,10 +423,11 @@ export default function App() {
       <footer className="border-t border-slate-200 bg-white mt-12">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs text-slate-500">
           <span>
-            Auditoria de Qualidade · Aritmética (Dificuldade 3/5 · Armadilhas 4/5 · 18 estruturas)
+            Auditoria de Qualidade · Aritmética ({targetCount}q · Dificuldade 3/5 · Armadilhas 4/5 ·
+            18 estruturas · Falhas injetadas: {injectFaultsCount})
           </span>
           <span className="font-mono tabular-nums">
-            Motor racional exato (BigInt) · Seed {seed}
+            Motor racional exato (BigInt) · Schema v2.1.0 · Seed {seed}
           </span>
         </div>
       </footer>

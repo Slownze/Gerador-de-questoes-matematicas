@@ -1,15 +1,22 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Layers, Play, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Layers, Play, Square, XCircle } from 'lucide-react';
+import type { ActiveJobState, JobStatusNotice } from '../App';
 import { evaluateExactExpression, parseOptionValue } from '../math/exactMath';
+import { formatMetricPct } from '../math/reportMarkdown';
 import { BatchAuditReport, MultiSeedStabilityReport, TechnicalTestResult } from '../math/types';
 import { detectStatementAmbiguity } from '../math/validator';
 
 interface TechnicalTestsSectionProps {
   technicalTests: TechnicalTestResult[];
   unitTests: TechnicalTestResult[];
+  asyncTests: TechnicalTestResult[];
   stress50Report: BatchAuditReport | null;
   multiSeedReport: MultiSeedStabilityReport | null;
   initialSubTab?: 'regression' | 'unit' | 'stress' | 'lab';
+  isBusy: boolean;
+  activeJob: ActiveJobState | null;
+  jobStatus: JobStatusNotice | null;
+  onCancelJob: () => void;
   onRerunSuites: () => void;
   onRunStress50: () => void;
   onRunMultiSeed: () => void;
@@ -18,9 +25,14 @@ interface TechnicalTestsSectionProps {
 export function TechnicalTestsSection({
   technicalTests,
   unitTests,
+  asyncTests,
   stress50Report,
   multiSeedReport,
   initialSubTab = 'regression',
+  isBusy,
+  activeJob,
+  jobStatus,
+  onCancelJob,
   onRerunSuites,
   onRunStress50,
   onRunMultiSeed,
@@ -31,8 +43,15 @@ export function TechnicalTestsSection({
     setSubTab(initialSubTab);
   }, [initialSubTab]);
 
-  const techPassed = technicalTests.filter((t) => t.passed).length;
-  const unitPassed = unitTests.filter((t) => t.passed).length;
+  const combinedRegressionTests = [...technicalTests, ...asyncTests];
+  const allExecuted = [...combinedRegressionTests, ...unitTests];
+  const totalPassed = allExecuted.filter((t) => t.passed).length;
+  const totalFailed = allExecuted.length - totalPassed;
+  const unexecutedScalability = (stress50Report ? 0 : 1) + (multiSeedReport ? 0 : 1);
+
+  const progressPct = activeJob
+    ? Math.min(100, Math.round((activeJob.completed / Math.max(1, activeJob.total)) * 100))
+    : 0;
 
   // Interactive Sandbox
   const [exprInput, setExprInput] = useState('-3^2 + (-3)^2 - 2(-4)');
@@ -41,7 +60,7 @@ export function TechnicalTestsSection({
   const [optA, setOptA] = useState('1/2');
   const [optB, setOptB] = useState('50%');
   const [equivOutput, setEquivOutput] = useState<string>(
-    'Equivalentes detectadas: 1/2 e 50% reduzem ambos para Rational(1/2) — bloqueado por T09.'
+    'Equivalentes detectadas: 1/2 e 50% reduzem ambos para Rational(1/2) — bloqueado por T09/T30.'
   );
 
   const [ambInput, setAmbInput] = useState(
@@ -70,7 +89,7 @@ export function TechnicalTestsSection({
     const isEq = pA.rational.equals(pB.rational) && pA.unit === pB.unit;
     setEquivOutput(
       isEq
-        ? `Equivalentes detectadas: "${optA}" (${pA.rational.toFractionString()}) = "${optB}" (${pB.rational.toFractionString()}) — validador rejeita (T09).`
+        ? `Equivalentes detectadas: "${optA}" (${pA.rational.toFractionString()}) = "${optB}" (${pB.rational.toFractionString()}) — validador rejeita (T09/T30).`
         : `Distintas: "${optA}" (${pA.rational.toFractionString()}, unid: ${pA.unit}) ≠ "${optB}" (${pB.rational.toFractionString()}, unid: ${pB.unit}).`
     );
   };
@@ -128,7 +147,7 @@ export function TechnicalTestsSection({
                     ) : (
                       <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
                     )}
-                    {t.passed ? 'Passou' : 'Falhou'}
+                    {t.passed ? 'Aprovado' : 'Reprovado'}
                   </span>
                 </td>
               </tr>
@@ -148,25 +167,77 @@ export function TechnicalTestsSection({
             Suítes de Testes, Regressão e Escalabilidade
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-3xl">
-            Execução real em TypeScript cobrindo testes técnicos/regressão (T01–T18), unitários e
-            propriedades (U01–U08), lote de estresse de 50 questões e estabilidade em 10 sementes.
+            Execução real em TypeScript cobrindo testes técnicos/regressão (T01–T36), assíncronos
+            (A01–A03), unitários e propriedades (U01–U08), lote de estresse de 50 questões e 10
+            sementes.
           </p>
         </div>
 
-        <div className="flex items-center gap-4 shrink-0">
-          <span className="text-xs font-mono font-semibold tabular-nums text-emerald-800">
-            T: {techPassed}/{technicalTests.length} · U: {unitPassed}/{unitTests.length}
+        <div className="flex flex-wrap items-center gap-4 shrink-0">
+          <span className="text-xs font-mono font-semibold tabular-nums text-slate-700">
+            <span className="text-emerald-800">Aprovados: {totalPassed}</span> ·{' '}
+            <span className={totalFailed > 0 ? 'text-red-700' : 'text-slate-500'}>
+              Reprovados: {totalFailed}
+            </span>{' '}
+            ·{' '}
+            <span className="text-slate-500">
+              Não executados (escala): {unexecutedScalability}
+            </span>
           </span>
           <button
             type="button"
+            disabled={isBusy}
             onClick={onRerunSuites}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md bg-[#1D4ED8] text-white hover:bg-[#1E40AF] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md bg-[#1D4ED8] text-white hover:bg-[#1E40AF] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Play className="w-3.5 h-3.5" aria-hidden="true" />
             Reexecutar suítes
           </button>
         </div>
       </div>
+
+      {/* Live Progress / Notice */}
+      {activeJob && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="bg-blue-50/70 border border-blue-200 rounded-lg p-4 space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="text-xs font-semibold text-slate-900">{activeJob.label}</div>
+              <div className="text-xs font-mono text-slate-600">{activeJob.detail}</div>
+            </div>
+            <button
+              type="button"
+              onClick={onCancelJob}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-red-200 bg-white text-red-700 hover:bg-red-50 whitespace-nowrap cursor-pointer"
+            >
+              <Square className="w-3 h-3" aria-hidden="true" />
+              Cancelar
+            </button>
+          </div>
+          <div className="w-full h-1.5 bg-blue-100 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-[#1D4ED8] transition-all duration-150"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {jobStatus && !activeJob && (
+        <div
+          className={`rounded-lg border px-4 py-3 text-xs flex items-center gap-2 ${
+            jobStatus.kind === 'error'
+              ? 'bg-red-50/70 border-red-200 text-red-900'
+              : 'bg-amber-50/70 border-amber-200 text-amber-900'
+          }`}
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>{jobStatus.message}</span>
+        </div>
+      )}
 
       {/* Sub-navigation */}
       <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">
@@ -179,7 +250,7 @@ export function TechnicalTestsSection({
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          Técnicos e Regressão (T01–T18)
+          Técnicos e Regressão ({combinedRegressionTests.length})
         </button>
         <button
           type="button"
@@ -190,7 +261,7 @@ export function TechnicalTestsSection({
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          Unitários e Propriedades (U01–U08)
+          Unitários e Propriedades ({unitTests.length})
         </button>
         <button
           type="button"
@@ -217,7 +288,7 @@ export function TechnicalTestsSection({
       </div>
 
       {/* Views */}
-      {subTab === 'regression' && renderTestTable(technicalTests)}
+      {subTab === 'regression' && renderTestTable(combinedRegressionTests)}
       {subTab === 'unit' && renderTestTable(unitTests)}
 
       {subTab === 'stress' && (
@@ -230,14 +301,15 @@ export function TechnicalTestsSection({
                   Lote de Estresse — 50 Questões de Aritmética
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Mede taxa real de aprovação, zero repetições exatas, repetições estruturais
-                  controladas (≤ 3 por molde em 18 estruturas) e tempo total de execução.
+                  Execução assíncrona não bloqueante com controle de repetição estrutural (≤ 3 por
+                  molde em 18 estruturas) e verificação de 10 invariantes.
                 </p>
               </div>
               <button
                 type="button"
+                disabled={isBusy}
                 onClick={onRunStress50}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md bg-slate-900 text-white hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
               >
                 <Layers className="w-3.5 h-3.5" aria-hidden="true" />
                 {stress50Report ? 'Reexecutar 50 questões' : 'Executar lote de 50 questões'}
@@ -248,15 +320,17 @@ export function TechnicalTestsSection({
               <div className="p-6 space-y-4">
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
                   <div className="p-3 bg-slate-50 border border-slate-200 rounded">
-                    <div className="text-slate-500">Aprovadas / Solicitadas</div>
+                    <div className="text-slate-500">Preenchimento</div>
                     <div className="font-mono font-bold text-base tabular-nums text-slate-900 mt-1">
-                      {stress50Report.summary.approvedCount}/{stress50Report.summary.requestedCount}
+                      {stress50Report.summary.approvedCount}/{stress50Report.summary.requestedCount}{' '}
+                      ({formatMetricPct(stress50Report.summary.batchFillRatePct)})
                     </div>
                   </div>
                   <div className="p-3 bg-slate-50 border border-slate-200 rounded">
-                    <div className="text-slate-500">Tentativas / Taxa</div>
+                    <div className="text-slate-500">Tentativas / Aprov. tent.</div>
                     <div className="font-mono font-bold text-base tabular-nums text-slate-900 mt-1">
-                      {stress50Report.summary.totalAttempts} ({stress50Report.summary.approvalRatePct}%)
+                      {stress50Report.summary.totalAttempts} (
+                      {formatMetricPct(stress50Report.summary.attemptApprovalRatePct)})
                     </div>
                   </div>
                   <div className="p-3 bg-slate-50 border border-slate-200 rounded">
@@ -279,8 +353,9 @@ export function TechnicalTestsSection({
               </div>
             ) : (
               <div className="p-6 text-xs text-slate-600">
-                Ainda não executado nesta sessão. Clique em <strong>Executar lote de 50 questões</strong>{' '}
-                para medir o desempenho real em escala maior.
+                Status: <strong>Não executado nesta sessão</strong>. Clique em{' '}
+                <strong>Executar lote de 50 questões</strong> para medir o desempenho real em escala
+                maior.
               </div>
             )}
           </section>
@@ -293,14 +368,15 @@ export function TechnicalTestsSection({
                   Bateria Multi-Sementes — 10 Lotes Independentes de 10 Questões
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Executa 10 seeds distintas (202601–202610), mede repetições exatas entre seeds e
-                  valida reprodutibilidade determinística.
+                  Executa 10 seeds distintas de forma assíncrona, mede duplicatas exatas entre seeds
+                  e valida reprodutibilidade determinística por fingerprint completo.
                 </p>
               </div>
               <button
                 type="button"
+                disabled={isBusy}
                 onClick={onRunMultiSeed}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md bg-slate-900 text-white hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
               >
                 <Play className="w-3.5 h-3.5" aria-hidden="true" />
                 {multiSeedReport ? 'Reexecutar 10 sementes' : 'Executar 10 sementes'}
@@ -311,14 +387,23 @@ export function TechnicalTestsSection({
               <div className="p-6 space-y-5">
                 <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-mono tabular-nums text-slate-700">
                   <span>
-                    Total aprovado:{' '}
+                    Preenchimento:{' '}
                     <strong className="text-slate-900">
                       {multiSeedReport.totalQuestionsApproved}/
-                      {multiSeedReport.totalQuestionsRequested}
+                      {multiSeedReport.totalQuestionsRequested} (
+                      {formatMetricPct(multiSeedReport.aggregateBatchFillRatePct)})
                     </strong>
                   </span>
                   <span>
-                    Tentativas: <strong className="text-slate-900">{multiSeedReport.totalAttempts}</strong>
+                    Tentativas:{' '}
+                    <strong className="text-slate-900">
+                      {multiSeedReport.totalAttempts} (
+                      {formatMetricPct(multiSeedReport.aggregateAttemptApprovalRatePct)})
+                    </strong>
+                  </span>
+                  <span>
+                    Em aberto:{' '}
+                    <strong className="text-slate-900">{multiSeedReport.totalUnfilledSlots}</strong>
                   </span>
                   <span>
                     Duplicatas exatas entre seeds:{' '}
@@ -354,7 +439,7 @@ export function TechnicalTestsSection({
                       <tr className="border-b border-slate-200 bg-slate-50/70 text-slate-600 font-semibold">
                         <th className="px-4 py-2 text-left">Seed</th>
                         <th className="px-4 py-2 text-right">Aprovadas</th>
-                        <th className="px-4 py-2 text-right">Tentativas</th>
+                        <th className="px-4 py-2 text-right">Tentativas (aprov./tent.)</th>
                         <th className="px-4 py-2 text-right">Reprov. / Subst.</th>
                         <th className="px-4 py-2 text-right">Subassuntos</th>
                         <th className="px-4 py-2 text-left">Status</th>
@@ -368,7 +453,7 @@ export function TechnicalTestsSection({
                             {row.approvedCount}/{row.requestedCount}
                           </td>
                           <td className="px-4 py-2 text-right text-slate-700">
-                            {row.attempts} ({row.approvalRatePct}%)
+                            {row.attempts} ({formatMetricPct(row.attemptApprovalRatePct)})
                           </td>
                           <td className="px-4 py-2 text-right text-slate-700">
                             {row.rejectedCount} / {row.replacedCount}
@@ -382,7 +467,7 @@ export function TechnicalTestsSection({
                                 row.batchApproved ? 'text-emerald-700' : 'text-red-700'
                               }`}
                             >
-                              {row.batchApproved ? 'Aprovado' : 'Falhou'}
+                              {row.batchApproved ? 'Aprovado' : 'Reprovado'}
                             </span>
                           </td>
                         </tr>
@@ -393,8 +478,9 @@ export function TechnicalTestsSection({
               </div>
             ) : (
               <div className="p-6 text-xs text-slate-600">
-                Ainda não executada nesta sessão. Clique em <strong>Executar 10 sementes</strong>{' '}
-                para avaliar estabilidade multi-semente e reprodutibilidade determinística.
+                Status: <strong>Não executada nesta sessão</strong>. Clique em{' '}
+                <strong>Executar 10 sementes</strong> para avaliar estabilidade multi-semente e
+                reprodutibilidade determinística.
               </div>
             )}
           </section>
@@ -408,8 +494,8 @@ export function TechnicalTestsSection({
               Laboratório Interativo de Verificação
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Teste expressões, equivalência de distratores (T09) e detector de ambiguidade (T07) em
-              tempo real no mesmo motor usado pela auditoria.
+              Teste expressões, equivalência de distratores (T09/T30) e detector de ambiguidade
+              (T07) em tempo real no mesmo motor usado pela auditoria.
             </p>
           </div>
 
@@ -417,7 +503,7 @@ export function TechnicalTestsSection({
             <div className="p-6 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
               <div className="lg:col-span-4">
                 <div className="text-sm font-semibold text-slate-900">
-                  Avaliador exato (T01, T02, T03)
+                  Avaliador exato (T01, T02, T03, T31)
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Teste potências negativas, módulo |x|, frações ou divisão por zero (ex.: 5 / (2 -
@@ -450,7 +536,7 @@ export function TechnicalTestsSection({
             <div className="p-6 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
               <div className="lg:col-span-4">
                 <div className="text-sm font-semibold text-slate-900">
-                  Equivalência de distratores (T09)
+                  Equivalência de distratores (T09, T30)
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Compare formas distintas como 2/4, 0,5 e 50% para verificar detecção canônica.
@@ -489,7 +575,7 @@ export function TechnicalTestsSection({
             <div className="p-6 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
               <div className="lg:col-span-4">
                 <div className="text-sm font-semibold text-slate-900">
-                  Detector de ambiguidade (T07)
+                  Detector de ambiguidade (T07, T33)
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Teste um enunciado para verificar se o validador bloqueia ambiguidades textuais.

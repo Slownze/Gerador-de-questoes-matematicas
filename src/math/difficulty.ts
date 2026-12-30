@@ -2,211 +2,282 @@ import { DifficultyFactorScores, DifficultyRubricResult, MathQuestion } from './
 
 /**
  * Independent, transparent heuristic rubric for estimating Mathematical Difficulty (1–5)
- * purely from structural properties of ProblemSpec and operations — NEVER copies requestedDifficulty.
+ * from structural AND instance-level properties (steps, operations, parameter magnitudes,
+ * fractions/negatives/radicals, abstraction, constraints, operational risk).
  *
- * Factors (raw total 0..20):
- *  - stepsScore (0..4): distinct algorithmic steps required
- *  - operationsVarietyScore (0..3): distinct operation families combined
- *  - conceptCombinationScore (0..3): multi-concept synthesis required
- *  - abstractionScore (0..3): symbolic variables / invariant modeling / base shifting
- *  - numericComplexityScore (0..2): fractions, negative bases, repeating decimals, modular rings
- *  - conditionInterpretationScore (0..3): contextual constraints (intervals, phase changes, unequal legs)
- *  - operationalRiskScore (0..2): precedence/sign/rounding/remainder error exposure
+ * NEVER copies requestedMathDifficulty.
+ * NEVER equates to empirical psychometric difficulty (TRI).
  *
- * Mapping (within Arithmetic):
+ * Factor weights (raw total 0..20):
+ *  - stepsScore (0..4): algorithmic stages required (base model + actual step count / operator depth)
+ *  - operationsVarietyScore (0..3): distinct arithmetic operation families combined
+ *  - conceptCombinationScore (0..3): multi-concept synthesis & active domain/parameter constraints
+ *  - abstractionScore (0..3): symbolic variables, invariant modeling, base shifting, modular classes
+ *  - numericComplexityScore (0..2): parameter magnitudes, unlike denominators, negatives, repeating decimals
+ *  - conditionInterpretationScore (0..3): contextual conditions, intervals, phase changes, constraints
+ *  - operationalRiskScore (0..2): precedence, sign, rounding, or remainder error exposure
+ *
+ * Level mapping (Arithmetic):
  *  0..4   -> 1 (Elementar)
- *  5..7   -> 2 (Básica)
- *  8..12  -> 3 (Intermediária)
+ *  5..8   -> 2 (Básica)
+ *  9..12  -> 3 (Intermediária)
  *  13..16 -> 4 (Difícil)
  *  17..20 -> 5 (Avançada)
  */
 export function evaluateMathDifficultyRubric(question: MathQuestion): DifficultyRubricResult {
   const s = question.spec;
-  let stepsScore = 2;
+  const paramValues = Object.values(question.parameters).filter(
+    (v): v is number => typeof v === 'number' && Number.isFinite(v)
+  );
+  const maxAbsParam = paramValues.reduce((acc, v) => Math.max(acc, Math.abs(v)), 0);
+  const hasNegativeParam = paramValues.some((v) => v < 0);
+  const extraStepsBonus = question.stepByStep.length >= 6 ? 1 : 0;
+  const extraConstraintsBonus =
+    question.parameterConstraints.length + question.domainConstraints.length >= 7 ? 1 : 0;
+  const largeNumberBonus = maxAbsParam >= 500 ? 1 : 0;
+
+  let stepsScore = 1;
   let operationsVarietyScore = 1;
-  let conceptCombinationScore = 1;
-  let abstractionScore = 1;
-  let numericComplexityScore = 1;
-  let conditionInterpretationScore = 1;
-  let operationalRiskScore = 1;
+  let conceptCombinationScore = 0;
+  let abstractionScore = 0;
+  let numericComplexityScore = 0;
+  let conditionInterpretationScore = 0;
+  let operationalRiskScore = 0;
 
   switch (s.kind) {
-    case 'pct_chain':
-      stepsScore = 3; // 3 multiplicative updates + delta conversion
-      operationsVarietyScore = 2; // percentages, decimal/rational mul, subtraction
-      conceptCombinationScore = 1;
-      abstractionScore = 2; // symbolic base 100
-      numericComplexityScore = 1;
-      conditionInterpretationScore = 2; // sequential base-change text
-      operationalRiskScore = 1;
-      break;
-
-    case 'pct_reverse_recovery':
-      stepsScore = 2; // discounted price, diff, divide by new base
+    case 'pct_chain': {
+      stepsScore = 3;
       operationsVarietyScore = 2;
       conceptCombinationScore = 1;
-      abstractionScore = 2; // inverse base shift
-      numericComplexityScore = 1;
-      conditionInterpretationScore = 2;
-      operationalRiskScore = 1;
-      break;
-
-    case 'frac_remainder_total':
-      stepsScore = 3; // rem1, step2 frac, remFinal, inverse division
-      operationsVarietyScore = 2;
-      conceptCombinationScore = 2; // complementary fractions + inverse total reconstruction
       abstractionScore = 2;
-      numericComplexityScore = 1;
+      numericComplexityScore =
+        s.pct1 % 5 !== 0 || s.pct2 % 5 !== 0 || s.pct3 % 5 !== 0 ? 2 : 1;
       conditionInterpretationScore = 1;
       operationalRiskScore = 1;
-      break;
-
-    case 'compound_frac_div':
-      stepsScore = 3; // 2 common denominators + division + reduction
-      operationsVarietyScore = 2;
-      conceptCombinationScore = 1;
-      abstractionScore = 1;
-      numericComplexityScore = 2; // 4 unlike denominators
-      conditionInterpretationScore = 1;
-      operationalRiskScore = 2; // inversion & reduction risk
-      break;
-
-    case 'expr_ast': {
-      const expr = s.expression;
-      const hasPow = expr.includes('^');
-      const hasAbs = expr.includes('|');
-      const hasDiv = expr.includes('/');
-      const opCount = (expr.match(/[+\-*/^|]/g) ?? []).length;
-      stepsScore = opCount >= 8 ? 3 : opCount >= 4 ? 2 : 1;
-      operationsVarietyScore = (hasPow ? 1 : 0) + (hasAbs ? 1 : 0) + (hasDiv ? 1 : 0) + 1;
-      operationsVarietyScore = Math.min(3, operationsVarietyScore);
-      conceptCombinationScore = hasPow && hasDiv ? 2 : hasAbs ? 1 : 0;
-      abstractionScore = 1;
-      numericComplexityScore = expr.includes('-') ? 1 : 0;
-      conditionInterpretationScore = 1;
-      operationalRiskScore = hasPow || hasAbs ? 2 : 1;
       break;
     }
 
-    case 'radical_pythagorean_expr':
-      stepsScore = 3; // 4 squares, sum/diff, 2 roots, subtraction
-      operationsVarietyScore = 2; // powers, roots, add/sub
-      conceptCombinationScore = 1;
-      abstractionScore = 1;
-      numericComplexityScore = 1;
-      conditionInterpretationScore = 1;
-      operationalRiskScore = 2; // non-linearity of radical
-      break;
-
-    case 'signed_temp_delta':
-      stepsScore = 2; // signed delta + rate division
-      operationsVarietyScore = 2; // signed subtraction + division
-      conceptCombinationScore = 1; // integers + rate
-      abstractionScore = 1;
-      numericComplexityScore = 1; // negative integer
-      conditionInterpretationScore = 1;
-      operationalRiskScore = 1;
-      break;
-
-    case 'weighted_mean':
-      stepsScore = 3; // sum1, sum2, combine, divide
+    case 'pct_reverse_recovery': {
+      stepsScore = 2;
       operationsVarietyScore = 2;
       conceptCombinationScore = 1;
-      abstractionScore = 1;
-      numericComplexityScore = 1;
-      conditionInterpretationScore = 2; // unequal group weights
-      operationalRiskScore = 1;
-      break;
-
-    case 'mean_removal':
-      stepsScore = 2; // initial sum, subtract outlier, divide by n-1
-      operationsVarietyScore = 2;
-      conceptCombinationScore = 1;
-      abstractionScore = 1;
-      numericComplexityScore = 1;
-      conditionInterpretationScore = 2; // denominator update n -> n-1
-      operationalRiskScore = 1;
-      break;
-
-    case 'avg_speed_unequal':
-      stepsScore = 3; // t1, t2, totalD/totalT
-      operationsVarietyScore = 2;
-      conceptCombinationScore = 2; // rate inverse + composite mean
-      abstractionScore = 1;
-      numericComplexityScore = 1;
-      conditionInterpretationScore = 2; // unequal distances
-      operationalRiskScore = 1;
-      break;
-
-    case 'lcm_common_remainder':
-      stepsScore = 3; // LCM + k*m + r + interval filtering
-      operationsVarietyScore = 2;
-      conceptCombinationScore = 2; // LCM + modular remainder + interval bound
       abstractionScore = 2;
-      numericComplexityScore = 1;
+      numericComplexityScore = s.initialPrice >= 500 || s.discountPct % 10 !== 0 ? 2 : 1;
       conditionInterpretationScore = 1;
       operationalRiskScore = 1;
       break;
+    }
 
-    case 'gcd_kits_items_per_kit':
-      stepsScore = 2; // GCD + 2 divisions + sum
+    case 'frac_remainder_total': {
+      stepsScore = 3;
+      operationsVarietyScore = 2;
+      conceptCombinationScore = 2;
+      abstractionScore = 2;
+      numericComplexityScore = s.den1 >= 8 || s.den2 >= 8 ? 2 : 1;
+      conditionInterpretationScore = 1;
+      operationalRiskScore = 1;
+      break;
+    }
+
+    case 'compound_frac_div': {
+      stepsScore = 3;
       operationsVarietyScore = 2;
       conceptCombinationScore = 1;
       abstractionScore = 1;
-      numericComplexityScore = 1;
-      conditionInterpretationScore = 2; // kits vs items per kit
-      operationalRiskScore = 1;
-      break;
-
-    case 'modular_linear':
-      stepsScore = 2; // substitute + negative Euclidean reduction
-      operationsVarietyScore = 2;
-      conceptCombinationScore = 2; // algebraic n = dk + r + Euclidean mod
-      abstractionScore = 2; // symbolic n
-      numericComplexityScore = 1;
+      const maxDen = Math.max(s.aDen, s.bDen, s.cDen, s.dDen);
+      numericComplexityScore = maxDen >= 6 ? 2 : 1;
       conditionInterpretationScore = 1;
-      operationalRiskScore = 2; // negative remainder reduction
+      operationalRiskScore = 2;
       break;
+    }
 
-    case 'divisibility_min_addition':
-      stepsScore = 2; // LCM + mod + complement
-      operationsVarietyScore = 2;
-      conceptCombinationScore = 2; // divisibility + LCM + remainder complement
-      abstractionScore = 1;
-      numericComplexityScore = 1;
-      conditionInterpretationScore = 1;
-      operationalRiskScore = 1;
+    case 'expr_ast': {
+      const expr = s.expression.replace(/\u2212/g, '-');
+      const hasPow = expr.includes('^');
+      const hasAbs = expr.includes('|');
+      const hasDiv = expr.includes('/') || expr.includes('÷');
+      const hasMul = expr.includes('*') || expr.includes('×') || /\d\(/.test(expr);
+      const hasAddSub = /[+\-]/.test(expr.slice(1));
+      const opCount = (expr.match(/[+\-*/÷×^|]/g) ?? []).length;
+      const nums = (expr.match(/\d+/g) ?? []).map((n) => Number(n));
+      const maxNum = nums.reduce((a, b) => Math.max(a, b), 0);
+
+      stepsScore = opCount >= 12 ? 4 : opCount >= 7 ? 3 : opCount >= 3 ? 2 : 1;
+      const distinctOps =
+        (hasAddSub ? 1 : 0) +
+        (hasMul || hasDiv ? 1 : 0) +
+        (hasPow ? 1 : 0) +
+        (hasAbs ? 1 : 0);
+      operationsVarietyScore = Math.min(3, Math.max(1, distinctOps));
+      conceptCombinationScore =
+        (hasPow ? 1 : 0) + (hasAbs ? 1 : 0) + (hasDiv ? 1 : 0);
+      abstractionScore =
+        hasPow && hasAbs && hasDiv ? 3 : hasPow || hasAbs ? 1 : 0;
+      numericComplexityScore =
+        maxNum >= 100 || (expr.includes('-') && hasDiv)
+          ? 2
+          : expr.includes('-') || maxNum >= 20
+            ? 1
+            : 0;
+      conditionInterpretationScore =
+        opCount >= 10 ? 2 : hasPow || hasAbs ? 1 : 0;
+      operationalRiskScore =
+        hasPow && hasAbs
+          ? 2
+          : hasPow || hasAbs || (hasDiv && expr.includes('-'))
+            ? 2
+            : opCount >= 3
+              ? 1
+              : 0;
       break;
+    }
 
-    case 'ratio_shift_add_second':
-      stepsScore = 3; // initial parts, invariant part, new target, delta
+    case 'radical_pythagorean_expr': {
+      stepsScore = 3;
       operationsVarietyScore = 2;
       conceptCombinationScore = 1;
-      abstractionScore = 2; // invariant modeling
-      numericComplexityScore = 1;
+      abstractionScore = 1;
+      const maxLeg = Math.max(s.a, s.b, s.c, s.d);
+      numericComplexityScore = maxLeg >= 20 ? 2 : 1;
+      conditionInterpretationScore = 1;
+      operationalRiskScore = 2;
+      break;
+    }
+
+    case 'signed_temp_delta': {
+      stepsScore = 2;
+      operationsVarietyScore = 2;
+      conceptCombinationScore = 1;
+      abstractionScore = 1;
+      numericComplexityScore = Math.abs(s.startTemp) >= 50 || s.endTemp >= 50 ? 2 : 1;
+      conditionInterpretationScore = 1;
+      operationalRiskScore = 1;
+      break;
+    }
+
+    case 'weighted_mean': {
+      stepsScore = 3;
+      operationsVarietyScore = 2;
+      conceptCombinationScore = 1;
+      abstractionScore = 1;
+      numericComplexityScore = s.n1 + s.n2 >= 100 ? 2 : 1;
       conditionInterpretationScore = 2;
       operationalRiskScore = 1;
       break;
+    }
 
-    case 'inverse_prop_work':
-      stepsScore = 3; // remaining work, inverse rate, total days
-      operationsVarietyScore = 2;
-      conceptCombinationScore = 2; // inverse proportion + two-phase timeline
-      abstractionScore = 1;
-      numericComplexityScore = 1;
-      conditionInterpretationScore = 2;
-      operationalRiskScore = 1;
-      break;
-
-    case 'decimal_unit_rounding':
-      stepsScore = 2; // exact unit fraction, scale, final half-up rounding
+    case 'mean_removal': {
+      stepsScore = 2;
       operationsVarietyScore = 2;
       conceptCombinationScore = 1;
       abstractionScore = 1;
-      numericComplexityScore = 2; // repeating decimal
-      conditionInterpretationScore = 1;
-      operationalRiskScore = 2; // premature rounding exposure
+      numericComplexityScore = s.countInitial >= 20 || s.removedValue >= 100 ? 2 : 1;
+      conditionInterpretationScore = 2;
+      operationalRiskScore = 1;
       break;
+    }
+
+    case 'avg_speed_unequal': {
+      stepsScore = 3;
+      operationsVarietyScore = 2;
+      conceptCombinationScore = 2;
+      abstractionScore = 1;
+      numericComplexityScore = s.dist1 + s.dist2 >= 500 ? 2 : 1;
+      conditionInterpretationScore = 2;
+      operationalRiskScore = 1;
+      break;
+    }
+
+    case 'lcm_common_remainder': {
+      stepsScore = 3;
+      operationsVarietyScore = 2;
+      conceptCombinationScore = 2;
+      abstractionScore = 2;
+      numericComplexityScore = s.maxBound >= 1000 || s.d1 >= 30 || s.d2 >= 30 ? 2 : 1;
+      conditionInterpretationScore = 1;
+      operationalRiskScore = 1;
+      break;
+    }
+
+    case 'gcd_kits_items_per_kit': {
+      stepsScore = 2;
+      operationsVarietyScore = 2;
+      conceptCombinationScore = 1;
+      abstractionScore = 1;
+      numericComplexityScore = s.qty1 >= 500 || s.qty2 >= 500 ? 2 : 1;
+      conditionInterpretationScore = 2;
+      operationalRiskScore = 1;
+      break;
+    }
+
+    case 'modular_linear': {
+      stepsScore = 2;
+      operationsVarietyScore = 2;
+      conceptCombinationScore = 2;
+      abstractionScore = 2;
+      numericComplexityScore = s.divisor >= 20 || Math.abs(s.offset) >= 50 ? 2 : 1;
+      conditionInterpretationScore = 1;
+      operationalRiskScore = 2;
+      break;
+    }
+
+    case 'divisibility_min_addition': {
+      stepsScore = 2;
+      operationsVarietyScore = 2;
+      conceptCombinationScore = 2;
+      abstractionScore = 1;
+      numericComplexityScore = s.baseNumber >= 5000 ? 2 : 1;
+      conditionInterpretationScore = 1;
+      operationalRiskScore = 1;
+      break;
+    }
+
+    case 'ratio_shift_add_second': {
+      stepsScore = 3;
+      operationsVarietyScore = 2;
+      conceptCombinationScore = 1;
+      abstractionScore = 2;
+      numericComplexityScore = s.totalInitial >= 500 ? 2 : 1;
+      conditionInterpretationScore = 2;
+      operationalRiskScore = 1;
+      break;
+    }
+
+    case 'inverse_prop_work': {
+      stepsScore = 3;
+      operationsVarietyScore = 2;
+      conceptCombinationScore = 2;
+      abstractionScore = 1;
+      numericComplexityScore = s.initialWorkers * s.plannedDays >= 1000 ? 2 : 1;
+      conditionInterpretationScore = 2;
+      operationalRiskScore = 1;
+      break;
+    }
+
+    case 'decimal_unit_rounding': {
+      stepsScore = 2;
+      operationsVarietyScore = 2;
+      conceptCombinationScore = 1;
+      abstractionScore = 1;
+      numericComplexityScore = 2;
+      conditionInterpretationScore = 1;
+      operationalRiskScore = 2;
+      break;
+    }
+  }
+
+  // Instance-level dynamic adjustments (ensuring difficulty responds to real complexity changes)
+  if (extraStepsBonus > 0) {
+    stepsScore = Math.min(4, stepsScore + extraStepsBonus);
+  }
+  if (extraConstraintsBonus > 0) {
+    conditionInterpretationScore = Math.min(3, conditionInterpretationScore + extraConstraintsBonus);
+  }
+  if (largeNumberBonus > 0 && s.kind !== 'divisibility_min_addition') {
+    numericComplexityScore = Math.min(2, numericComplexityScore + 1);
+  }
+  if (hasNegativeParam && numericComplexityScore === 0) {
+    numericComplexityScore = 1;
   }
 
   const rawTotal =
@@ -220,7 +291,7 @@ export function evaluateMathDifficultyRubric(question: MathQuestion): Difficulty
 
   let estimated: number;
   if (rawTotal <= 4) estimated = 1;
-  else if (rawTotal <= 7) estimated = 2;
+  else if (rawTotal <= 8) estimated = 2;
   else if (rawTotal <= 12) estimated = 3;
   else if (rawTotal <= 16) estimated = 4;
   else estimated = 5;
@@ -228,6 +299,13 @@ export function evaluateMathDifficultyRubric(question: MathQuestion): Difficulty
   const requested = question.requestedMathDifficulty;
   const divergence = estimated - requested;
   const matchesRequested = estimated === requested;
+
+  const hasInsufficientEvidence =
+    question.stepByStep.length === 0 ||
+    (question.domainConstraints.length === 0 && question.parameterConstraints.length === 0);
+  const confidence: 'estrutural_padrao' | 'baixa_confianca' = hasInsufficientEvidence
+    ? 'baixa_confianca'
+    : 'estrutural_padrao';
 
   const factors: DifficultyFactorScores = {
     stepsScore,
@@ -248,16 +326,24 @@ export function evaluateMathDifficultyRubric(question: MathQuestion): Difficulty
     5: 'Avançada',
   };
 
-  const rationale = `Pontuação estrutural ${rawTotal}/20 (etapas ${stepsScore}/4, operações ${operationsVarietyScore}/3, combinação ${conceptCombinationScore}/3, abstração ${abstractionScore}/3, números ${numericComplexityScore}/2, condições ${conditionInterpretationScore}/3, risco operacional ${operationalRiskScore}/2) → Nível estimado ${estimated}/5 (${levelNames[estimated]}).`;
+  const confidenceTag =
+    confidence === 'baixa_confianca'
+      ? ' [baixa confiança estrutural: faltam etapas ou restrições documentadas]'
+      : '';
+
+  const rationale = `Estimativa estrutural ${rawTotal}/20 (etapas ${stepsScore}/4, operações ${operationsVarietyScore}/3, combinação ${conceptCombinationScore}/3, abstração ${abstractionScore}/3, números ${numericComplexityScore}/2, condições ${conditionInterpretationScore}/3, risco operacional ${operationalRiskScore}/2) → Nível estimado ${estimated}/5 (${levelNames[estimated]})${confidenceTag}.`;
 
   return {
     requested,
     estimated,
     matchesRequested,
     divergence,
+    confidence,
+    empiricalDifficultyStatus:
+      'Não medida (sem dados empíricos de estudantes; apenas estimativa estrutural heurística).',
     factors,
     rationale,
     disclaimer:
-      'Estimativa heurística baseada em rubrica estrutural determinística; não constitui calibração psicométrica empírica (TRI).',
+      'Estimativa estrutural heurística (não é calibração psicométrica/TRI nem comprovação de dificuldade empírica com estudantes).',
   };
 }

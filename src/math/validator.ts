@@ -26,6 +26,7 @@ import {
   BatchConfig,
   FamilyCode,
   MathQuestion,
+  MetricInvariantCheck,
   MultiSeedBatchRow,
   MultiSeedStabilityReport,
   ProblemSpec,
@@ -33,10 +34,20 @@ import {
   RejectionCategory,
   ReplacementRecord,
   RubricBreakdown,
+  SlotAuditRecord,
   TemplateId,
   ValidationIssue,
   ValidationStepResult,
 } from './types';
+
+export const MAX_ALLOWED_BATCH_SIZE = 200;
+export const MAX_ALLOWED_ATTEMPTS = 2000;
+
+function roundPct(numerator: number, denominator: number): number | null {
+  if (denominator <= 0) return null;
+  const raw = (numerator / denominator) * 100;
+  return Math.round(raw * 10) / 10;
+}
 
 export interface IndependentSolution {
   formattedAnswer: string;
@@ -789,13 +800,23 @@ export function validateSingleQuestion(
     automated: true,
   });
 
-  // Stage D: Independent Trap Proof (Part 3)
+  // Pre-evaluate text ambiguity so Stage D can explicitly reject ambiguity-based traps
+  const ambiguityIssues = detectStatementAmbiguity(
+    question.statement,
+    question.hint,
+    question.correctAnswer
+  );
+  const hasCriticalTextAmbiguity = ambiguityIssues.some((i) => i.severity === 'critical');
+  const hasMultipleDefensibleAnswers = distractorIssues.some(
+    (i) => i.code === 'MULTIPLAS_RESPOSTAS_CORRETAS'
+  );
+
+  // Stage D: Independent Trap Proof (Part 3 & Fase 5)
   const trapValidation = independentSol
-    ? validateConceptualTrap(
-        question,
-        independentSol.canonicalRational,
-        independentSol.unit
-      )
+    ? validateConceptualTrap(question, independentSol.canonicalRational, independentSol.unit, {
+        hasTextAmbiguity: hasCriticalTextAmbiguity,
+        hasMultipleDefensibleAnswers,
+      })
     : {
         proven: false,
         estimatedSubtlety: 0,
@@ -803,6 +824,13 @@ export function validateSingleQuestion(
         reproducedWrongValue: 'N/A',
         foundInDistractors: false,
         matchedDistractorLetter: null,
+        subtletyBreakdown: {
+          reproducibleAndDistinct: 0,
+          plausibleDistractor: 0,
+          nonTrivialConceptualStep: 0,
+          supportedByMultipleErrorRoutes: 0,
+          multiLayerOrHighDiscrimination: 0,
+        },
         proofTrace: 'Não verificável devido a falha na resolução matemática.',
         issues: ['Resolução matemática falhou antes da validação da armadilha.'],
       };
@@ -824,7 +852,7 @@ export function validateSingleQuestion(
       category: 'ARMADILHA_INVALIDA',
       severity: 'warning',
       criterion: 'D',
-      message: `Armadilha solicitada ${question.requestedTrapDifficulty}/5 vs. sutileza estimada ${trapValidation.estimatedSubtlety}/5.`,
+      message: `Armadilha solicitada ${question.requestedTrapDifficulty}/5 vs. sutileza estrutural validada ${trapValidation.estimatedSubtlety}/5.`,
     });
   }
 
@@ -836,11 +864,11 @@ export function validateSingleQuestion(
         ? 'passed'
         : 'warning'
       : 'failed',
-    detail: `${trapValidation.proofTrace} (Sutileza estimada: ${trapValidation.estimatedSubtlety}/5; solicitada: ${question.requestedTrapDifficulty}/5).`,
+    detail: `${trapValidation.proofTrace} (Sutileza validada: ${trapValidation.estimatedSubtlety}/5; solicitada: ${question.requestedTrapDifficulty}/5).`,
     automated: true,
   });
 
-  // Stage E: Independent Difficulty Rubric (Part 4)
+  // Stage E: Independent Difficulty Rubric (Part 4 & Fase 5)
   const difficultyEvaluation = evaluateMathDifficultyRubric(question);
   let difficultyScore = 15;
   if (!difficultyEvaluation.matchesRequested) {
@@ -851,13 +879,13 @@ export function validateSingleQuestion(
       category: 'DIFICULDADE_INCOMPATIVEL',
       severity: strictDifficulty || absDiff >= 2 ? 'critical' : 'warning',
       criterion: 'D',
-      message: `Dificuldade solicitada (${difficultyEvaluation.requested}/5) diverge da rubrica heurística (${difficultyEvaluation.estimated}/5).`,
+      message: `Dificuldade solicitada (${difficultyEvaluation.requested}/5) diverge da estimativa estrutural (${difficultyEvaluation.estimated}/5).`,
     });
   }
 
   validationSteps.push({
     stage: 'E_DIFFICULTY_RUBRIC',
-    label: 'Rubrica heurística de dificuldade matemática',
+    label: 'Rubrica estrutural heurística de dificuldade',
     status: difficultyEvaluation.matchesRequested
       ? 'passed'
       : Math.abs(difficultyEvaluation.divergence) >= 2 || strictDifficulty
@@ -868,16 +896,11 @@ export function validateSingleQuestion(
   });
 
   // Stage F: Text Clarity & Ambiguity Linter
-  const ambiguityIssues = detectStatementAmbiguity(
-    question.statement,
-    question.hint,
-    question.correctAnswer
-  );
   issues.push(...ambiguityIssues);
   let clarityScore = 10;
-  if (ambiguityIssues.some((i) => i.severity === 'critical')) {
+  if (hasCriticalTextAmbiguity) {
     clarityScore = 0;
-    trapScore = 0; // Ambiguity invalidates trap legitimacy per Part 3
+    trapScore = 0;
   } else if (ambiguityIssues.length > 0 || question.statement.trim().length < 25) {
     clarityScore = 5;
   }
@@ -885,12 +908,11 @@ export function validateSingleQuestion(
   validationSteps.push({
     stage: 'F_TEXT_CLARITY',
     label: 'Clareza textual e detecção de ambiguidade',
-    status:
-      ambiguityIssues.some((i) => i.severity === 'critical')
-        ? 'failed'
-        : ambiguityIssues.length > 0
-          ? 'warning'
-          : 'passed',
+    status: hasCriticalTextAmbiguity
+      ? 'failed'
+      : ambiguityIssues.length > 0
+        ? 'warning'
+        : 'passed',
     detail:
       ambiguityIssues.length === 0
         ? 'Nenhum padrão sintático ambíguo ou vazamento de resposta detectado pelo linter determinístico.'
@@ -970,28 +992,163 @@ export function detectBatchDuplicates(questions: MathQuestion[]): ValidationIssu
 }
 
 /**
- * Controlled batch generation & validation flow (Part 6 & Part 8):
- * - Selects compatible templates seeded deterministically
- * - Independently validates every candidate (and every replacement!)
- * - Enforces 3-level repetition/similarity checks
- * - Enforces configurable maxAttempts guard (zero infinite loops)
- * - Never declares batch approved if approvedCount < targetCount
+ * Validates mathematical invariants over a BatchAuditReport so UI, Markdown, and JSON
+ * are guaranteed to reflect self-consistent metrics.
  */
-export function runControlledBatch(partialConfig: Partial<BatchConfig> = {}): BatchAuditReport {
+export function validateBatchMetricInvariants(report: BatchAuditReport): MetricInvariantCheck[] {
+  const s = report.summary;
+  const checks: MetricInvariantCheck[] = [];
+
+  checks.push({
+    name: 'approved_le_requested',
+    passed: s.requestedCount <= 0 ? s.approvedCount === 0 : s.approvedCount <= s.requestedCount,
+    detail: `approvedCount (${s.approvedCount}) <= requestedCount (${s.requestedCount})`,
+  });
+
+  checks.push({
+    name: 'attempts_le_maxAttempts',
+    passed: s.totalAttempts <= report.config.maxAttempts || !report.configValid,
+    detail: `totalAttempts (${s.totalAttempts}) <= maxAttempts (${report.config.maxAttempts})`,
+  });
+
+  checks.push({
+    name: 'attempts_partition',
+    passed:
+      s.approvedCount + s.rejectedCount + s.attemptsWithoutValidCandidate === s.totalAttempts,
+    detail: `aprovados (${s.approvedCount}) + reprovados (${s.rejectedCount}) + sem_candidato (${s.attemptsWithoutValidCandidate}) === tentativas (${s.totalAttempts})`,
+  });
+
+  checks.push({
+    name: 'candidates_ge_rejected',
+    passed:
+      s.rejectedCount <= s.generatedCandidatesCount &&
+      s.approvedCount + s.rejectedCount === s.generatedCandidatesCount,
+    detail: `aprovados (${s.approvedCount}) + reprovados (${s.rejectedCount}) === candidatos_construidos (${s.generatedCandidatesCount})`,
+  });
+
+  checks.push({
+    name: 'slots_fill_partition',
+    passed: !report.configValid || s.approvedCount + s.unfilledSlotsCount === s.requestedCount,
+    detail: `aprovadas (${s.approvedCount}) + vagas_nao_preenchidas (${s.unfilledSlotsCount}) === solicitadas (${s.requestedCount})`,
+  });
+
+  checks.push({
+    name: 'approved_origin_partition',
+    passed: s.firstPassApprovedCount + s.finalEnteredAsReplacementCount === s.approvedCount,
+    detail: `primeira_avaliacao (${s.firstPassApprovedCount}) + substitutas_finais (${s.finalEnteredAsReplacementCount}) === aprovadas (${s.approvedCount})`,
+  });
+
+  const completedSlotReplacements = report.slotRecords.filter(
+    (sl) => sl.replacementCompleted
+  ).length;
+  checks.push({
+    name: 'replacements_reproducible_from_slots',
+    passed:
+      s.replacedCount === report.replacements.length &&
+      s.replacedCount === completedSlotReplacements &&
+      s.replacedCount === s.finalEnteredAsReplacementCount &&
+      s.replacedCount <= s.rejectedSlotsCount,
+    detail: `substituicoes (${s.replacedCount}) === registros (${report.replacements.length}) === slots_substituidos (${completedSlotReplacements}) <= vagas_com_rejeicao (${s.rejectedSlotsCount})`,
+  });
+
+  const approvedIds = report.items.map((it) => it.question.id);
+  checks.push({
+    name: 'unique_approved_ids',
+    passed: new Set(approvedIds).size === approvedIds.length,
+    detail: `${new Set(approvedIds).size} IDs distintos em ${approvedIds.length} vagas preenchidas`,
+  });
+
+  const rates = [
+    s.attemptApprovalRatePct,
+    s.attemptRejectionRatePct,
+    s.batchFillRatePct,
+    s.replacementRatePct,
+  ];
+  const ratesInRange = rates.every((r) => r === null || (r >= 0 && r <= 100));
+  checks.push({
+    name: 'rates_in_bounds',
+    passed: ratesInRange,
+    detail: `Taxas dentro de [0, 100] ou null quando denominador = 0`,
+  });
+
+  checks.push({
+    name: 'incomplete_batch_never_approved',
+    passed: !(s.unfilledSlotsCount > 0 && s.batchApproved) && !(s.batchApproved && !report.configValid),
+    detail: `vagas_nao_preenchidas=${s.unfilledSlotsCount}, configValid=${report.configValid}, batchApproved=${s.batchApproved}`,
+  });
+
+  return checks;
+}
+
+export interface ControlledBatchStepper {
+  readonly totalStepsUpperBound: number;
+  readonly configValid: boolean;
+  isDone(): boolean;
+  step(): {
+    attempts: number;
+    maxAttempts: number;
+    approvedCount: number;
+    targetCount: number;
+    rejectedCount: number;
+    currentSlotIndex: number;
+  };
+  finalize(): BatchAuditReport;
+}
+
+/**
+ * Deterministic, step-by-step controlled batch engine shared by both synchronous
+ * and asynchronous (chunked/worker) runners — guaranteeing bit-for-bit identical results.
+ */
+export function createControlledBatchStepper(
+  partialConfig: Partial<BatchConfig> = {}
+): ControlledBatchStepper {
   const startTime = nowMs();
 
-  const targetCount = partialConfig.targetCount ?? 10;
+  const rawTargetCount = partialConfig.targetCount ?? 10;
   const seed = partialConfig.seed ?? 202601;
   const requestedMathDifficulty = partialConfig.requestedMathDifficulty ?? 3;
   const requestedTrapDifficulty = partialConfig.requestedTrapDifficulty ?? 4;
-  const maxAttempts = partialConfig.maxAttempts ?? Math.max(targetCount * 8, 40);
+  const rawMaxAttempts =
+    partialConfig.maxAttempts ??
+    Math.max(Math.max(1, Number.isFinite(rawTargetCount) ? Math.floor(rawTargetCount) : 10) * 8, 40);
   const maxStructuralPerTemplate =
     partialConfig.maxStructuralPerTemplate ??
-    (targetCount <= ALL_ARITHMETIC_TEMPLATES.length
+    (rawTargetCount <= ALL_ARITHMETIC_TEMPLATES.length
       ? 1
-      : Math.ceil(targetCount / ALL_ARITHMETIC_TEMPLATES.length));
-  const injectFaultsCount = partialConfig.injectFaultsCount ?? 0;
+      : Math.ceil(Math.max(1, rawTargetCount) / ALL_ARITHMETIC_TEMPLATES.length));
+  const injectFaultsCount = Math.max(0, partialConfig.injectFaultsCount ?? 0);
+  const faultAttemptNumbers = partialConfig.faultAttemptNumbers
+    ? [...partialConfig.faultAttemptNumbers]
+    : undefined;
   const allowDifficultyFlexibility = partialConfig.allowDifficultyFlexibility ?? false;
+
+  // Validate input configuration bounds explicitly
+  let configValid = true;
+  let configError: string | null = null;
+  if (
+    !Number.isInteger(rawTargetCount) ||
+    rawTargetCount < 1 ||
+    rawTargetCount > MAX_ALLOWED_BATCH_SIZE
+  ) {
+    configValid = false;
+    configError = `Quantidade solicitada inválida (${rawTargetCount}): informe um inteiro entre 1 e ${MAX_ALLOWED_BATCH_SIZE}.`;
+  } else if (
+    !Number.isInteger(rawMaxAttempts) ||
+    rawMaxAttempts < 0 ||
+    rawMaxAttempts > MAX_ALLOWED_ATTEMPTS
+  ) {
+    configValid = false;
+    configError = `Limite de tentativas inválido (${rawMaxAttempts}): informe um inteiro entre 0 e ${MAX_ALLOWED_ATTEMPTS}.`;
+  } else if (!Number.isInteger(requestedMathDifficulty) || requestedMathDifficulty < 1 || requestedMathDifficulty > 5) {
+    configValid = false;
+    configError = `Dificuldade matemática solicitada inválida (${requestedMathDifficulty}): use inteiro entre 1 e 5.`;
+  } else if (!Number.isInteger(requestedTrapDifficulty) || requestedTrapDifficulty < 0 || requestedTrapDifficulty > 5) {
+    configValid = false;
+    configError = `Dificuldade de armadilha solicitada inválida (${requestedTrapDifficulty}): use inteiro entre 0 e 5.`;
+  }
+
+  const targetCount = configValid ? rawTargetCount : Math.max(0, Math.trunc(rawTargetCount));
+  const maxAttempts = configValid ? rawMaxAttempts : Math.max(0, Math.trunc(rawMaxAttempts));
 
   const rng = createSeededRng(seed);
 
@@ -1002,52 +1159,129 @@ export function runControlledBatch(partialConfig: Partial<BatchConfig> = {}): Ba
     [shuffledTemplates[i], shuffledTemplates[j]] = [shuffledTemplates[j], shuffledTemplates[i]];
   }
 
+  // Explicit per-slot audit records (1..targetCount)
+  const slotRecords: SlotAuditRecord[] = configValid
+    ? Array.from({ length: targetCount }, (_, i) => ({
+        slotIndex: i + 1,
+        status: 'unfilled',
+        requiredReplacement: false,
+        replacementCompleted: false,
+        initialRejectedCandidateId: null,
+        rejectedCandidateIds: [],
+        finalApprovedCandidateId: null,
+        attempts: [],
+      }))
+    : [];
+
+  const initialRejectedBySlot = new Map<number, QuestionAuditResult>();
   const approvedItems: QuestionAuditResult[] = [];
+  const approvedCandidateIds = new Set<string>();
   const rejectedArchive: QuestionAuditResult[] = [];
   const replacements: ReplacementRecord[] = [];
 
+  let currentSlotCursor = 0;
   let attempts = 0;
+  let generatedCandidatesCount = 0;
+  let attemptsWithoutValidCandidate = 0;
+  let firstPassApprovedCount = 0;
+  let finalEnteredAsReplacementCount = 0;
   let exactRepetitionsRejected = 0;
   let structuralRepetitionsRejected = 0;
   let faultsInjectedSoFar = 0;
-  let pendingReplacementFor: QuestionAuditResult | null = null;
   let revalidatedCount = 0;
 
-  // Deterministic injection indices spread across initial candidates when fault injection is requested
+  // Deterministic injection indices
   const faultTriggerAttempts = new Set<number>();
-  if (injectFaultsCount > 0) {
+  if (faultAttemptNumbers && faultAttemptNumbers.length > 0) {
+    faultAttemptNumbers.forEach((n) => {
+      if (Number.isInteger(n) && n >= 1) faultTriggerAttempts.add(n);
+    });
+  } else if (injectFaultsCount > 0) {
     for (let f = 0; f < injectFaultsCount; f++) {
       faultTriggerAttempts.add(2 + f * 3);
     }
   }
+  const effectiveFaultLimit =
+    faultAttemptNumbers && faultAttemptNumbers.length > 0
+      ? faultTriggerAttempts.size
+      : injectFaultsCount;
 
-  while (approvedItems.length < targetCount && attempts < maxAttempts) {
+  const isDone = (): boolean => {
+    if (!configValid) return true;
+    return currentSlotCursor >= targetCount || attempts >= maxAttempts;
+  };
+
+  const step = () => {
+    if (isDone()) {
+      return {
+        attempts,
+        maxAttempts,
+        approvedCount: approvedItems.length,
+        targetCount,
+        rejectedCount: rejectedArchive.length,
+        currentSlotIndex: Math.min(currentSlotCursor + 1, targetCount),
+      };
+    }
+
     attempts++;
+    const slot = slotRecords[currentSlotCursor];
     const templateId = shuffledTemplates[(attempts - 1) % shuffledTemplates.length];
-    const slotNum = String(approvedItems.length + 1).padStart(2, '0');
-    const candId = pendingReplacementFor
+    const slotNum = String(slot.slotIndex).padStart(2, '0');
+    const candId = slot.requiredReplacement
       ? `Q-ARI-${slotNum}-R${attempts}`
       : `Q-ARI-${slotNum}-A${attempts}`;
 
-    let candidate = buildQuestionFromTemplate({
-      templateId,
-      id: candId,
-      seedUsed: seed,
-      requestedMathDifficulty,
-      requestedTrapDifficulty,
-      rng,
-    });
+    let candidate: MathQuestion | null = null;
+    let buildErrorMsg: string | null = null;
+    try {
+      candidate = buildQuestionFromTemplate({
+        templateId,
+        id: candId,
+        seedUsed: seed,
+        requestedMathDifficulty,
+        requestedTrapDifficulty,
+        rng,
+      });
 
-    if (faultTriggerAttempts.has(attempts) && faultsInjectedSoFar < injectFaultsCount) {
-      const faultType = (faultsInjectedSoFar % 3) as 0 | 1 | 2;
-      candidate = injectDefectiveFault(candidate, faultType);
-      faultsInjectedSoFar++;
+      if (faultTriggerAttempts.has(attempts) && faultsInjectedSoFar < effectiveFaultLimit) {
+        const faultType = (faultsInjectedSoFar % 3) as 0 | 1 | 2;
+        candidate = injectDefectiveFault(candidate, faultType);
+        faultsInjectedSoFar++;
+      }
+    } catch (err) {
+      buildErrorMsg = err instanceof Error ? err.message : String(err);
+      candidate = null;
     }
+
+    if (!candidate) {
+      attemptsWithoutValidCandidate++;
+      slot.attempts.push({
+        attemptNumber: attempts,
+        candidateId: null,
+        templateId,
+        outcome: 'no_candidate',
+        revalidationStatus: 'sem_candidato',
+        rejectionCategories: ['VIOLACAO_RESTRICAO'],
+        rejectionReason: buildErrorMsg ?? 'Falha na construção do candidato.',
+      });
+      return {
+        attempts,
+        maxAttempts,
+        approvedCount: approvedItems.length,
+        targetCount,
+        rejectedCount: rejectedArchive.length,
+        currentSlotIndex: slot.slotIndex,
+      };
+    }
+
+    generatedCandidatesCount++;
 
     const audit = validateSingleQuestion(candidate, {
       strictDifficultyMatch: !allowDifficultyFlexibility,
       strictTrapProof: true,
     });
+    audit.slotIndex = slot.slotIndex;
+    audit.attemptNumber = attempts;
 
     // Stage G: 3-level repetition & diversity check against already-approved pool
     const divCheck = checkCandidateAgainstPool(
@@ -1075,7 +1309,7 @@ export function runControlledBatch(partialConfig: Partial<BatchConfig> = {}): Ba
         stage: 'G_DIVERSITY',
         label: 'Diversidade e anti-repetição no lote',
         status: 'failed',
-        detail: divCheck.reason,
+        detail: `${divCheck.reason} [${divCheck.comparisonRule}]`,
         automated: true,
       });
     } else {
@@ -1083,279 +1317,408 @@ export function runControlledBatch(partialConfig: Partial<BatchConfig> = {}): Ba
         stage: 'G_DIVERSITY',
         label: 'Diversidade e anti-repetição no lote',
         status: divCheck.level === 'near' ? 'warning' : 'passed',
-        detail: divCheck.reason,
+        detail: `${divCheck.reason} [${divCheck.comparisonRule}]`,
         automated: true,
       });
     }
 
-    if (audit.approved) {
-      if (pendingReplacementFor) {
-        audit.replacedFromId = pendingReplacementFor.question.id;
+    if (audit.approved && !approvedCandidateIds.has(audit.question.id)) {
+      approvedCandidateIds.add(audit.question.id);
+
+      if (slot.requiredReplacement) {
+        const initialRejected = initialRejectedBySlot.get(slot.slotIndex)!;
+        audit.replacedFromId = initialRejected.question.id;
         revalidatedCount++;
-        const categories = Array.from(
-          new Set(pendingReplacementFor.issues.map((i) => i.category))
-        );
+        finalEnteredAsReplacementCount++;
+        slot.status = 'filled_after_replacement';
+        slot.replacementCompleted = true;
+        slot.finalApprovedCandidateId = audit.question.id;
+        slot.attempts.push({
+          attemptNumber: attempts,
+          candidateId: audit.question.id,
+          templateId: audit.question.templateId,
+          outcome: 'approved',
+          revalidationStatus: 'revalidada_como_substituta',
+          rejectionCategories: [],
+          rejectionReason: null,
+          comparisonRuleApplied: divCheck.comparisonRule,
+        });
+
+        const categories = Array.from(new Set(initialRejected.issues.map((i) => i.category)));
         replacements.push({
-          rejectedId: pendingReplacementFor.question.id,
-          rejectedTemplateId: pendingReplacementFor.question.templateId,
-          rejectedScore: pendingReplacementFor.rubric.total,
+          slotIndex: slot.slotIndex,
+          rejectedId: initialRejected.question.id,
+          rejectedAttemptNumber: initialRejected.attemptNumber ?? 0,
+          rejectedTemplateId: initialRejected.question.templateId,
+          rejectedScore: initialRejected.rubric.total,
+          intermediateRejectedIds: slot.rejectedCandidateIds.slice(1),
           categories,
-          criticalErrors: pendingReplacementFor.issues
+          criticalErrors: initialRejected.issues
             .filter((i) => i.severity === 'critical')
             .map((i) => `[${i.category}] ${i.code}: ${i.message}`),
           replacedById: audit.question.id,
+          replacedByAttemptNumber: attempts,
           replacedByTemplateId: audit.question.templateId,
-          reason: pendingReplacementFor.justification,
+          revalidationPassed: true,
+          reason: initialRejected.justification,
         });
-        pendingReplacementFor = null;
+      } else {
+        firstPassApprovedCount++;
+        slot.status = 'filled_initial';
+        slot.finalApprovedCandidateId = audit.question.id;
+        slot.attempts.push({
+          attemptNumber: attempts,
+          candidateId: audit.question.id,
+          templateId: audit.question.templateId,
+          outcome: 'approved',
+          revalidationStatus: 'primeira_avaliacao',
+          rejectionCategories: [],
+          rejectionReason: null,
+          comparisonRuleApplied: divCheck.comparisonRule,
+        });
       }
+
       approvedItems.push(audit);
+      currentSlotCursor++;
     } else {
       rejectedArchive.push(audit);
-      // Track non-repetition rejections (or first rejection for this slot) for replacement audit trail
-      if (!pendingReplacementFor) {
-        pendingReplacementFor = audit;
+      if (!slot.requiredReplacement) {
+        slot.requiredReplacement = true;
+        slot.initialRejectedCandidateId = audit.question.id;
+        initialRejectedBySlot.set(slot.slotIndex, audit);
+      }
+      slot.rejectedCandidateIds.push(audit.question.id);
+      slot.attempts.push({
+        attemptNumber: attempts,
+        candidateId: audit.question.id,
+        templateId: audit.question.templateId,
+        outcome: 'rejected',
+        revalidationStatus: 'reprovada',
+        rejectionCategories: Array.from(new Set(audit.issues.map((i) => i.category))),
+        rejectionReason: audit.justification,
+        comparisonRuleApplied: divCheck.comparisonRule,
+      });
+    }
+
+    return {
+      attempts,
+      maxAttempts,
+      approvedCount: approvedItems.length,
+      targetCount,
+      rejectedCount: rejectedArchive.length,
+      currentSlotIndex: Math.min(currentSlotCursor + 1, targetCount),
+    };
+  };
+
+  const finalize = (): BatchAuditReport => {
+    const approvedCount = approvedItems.length;
+    const rejectedCount = rejectedArchive.length;
+    const rejectedSlotsCount = slotRecords.filter((sl) => sl.requiredReplacement).length;
+    const replacedCount = replacements.length;
+    const unfilledSlotsCount = configValid ? Math.max(0, targetCount - approvedCount) : 0;
+    const maxAttemptsReached = configValid && approvedCount < targetCount && attempts >= maxAttempts;
+
+    const attemptApprovalRatePct = roundPct(approvedCount, attempts);
+    const attemptRejectionRatePct = roundPct(rejectedCount, attempts);
+    const batchFillRatePct = configValid ? roundPct(approvedCount, targetCount) : null;
+    const replacementRatePct = roundPct(replacedCount, rejectedSlotsCount);
+
+    const scores = approvedItems.map((it) => it.rubric.total);
+    const averageScore =
+      scores.length > 0
+        ? Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 10) / 10
+        : null;
+    const minScore = scores.length > 0 ? Math.min(...scores) : null;
+
+    const similarity = analyzeBatchSimilarity(
+      approvedItems.map((it) => it.question),
+      exactRepetitionsRejected,
+      structuralRepetitionsRejected
+    );
+
+    const batchApproved =
+      configValid &&
+      approvedCount === targetCount &&
+      unfilledSlotsCount === 0 &&
+      minScore !== null &&
+      minScore >= 90 &&
+      !maxAttemptsReached &&
+      approvedItems.every((it) => it.approved);
+
+    const failureCountsByCategory: Record<RejectionCategory, number> = {
+      ERRO_MATEMATICO: 0,
+      VIOLACAO_RESTRICAO: 0,
+      PROBLEMA_TEXTO: 0,
+      PROBLEMA_DISTRATOR: 0,
+      ARMADILHA_INVALIDA: 0,
+      DIFICULDADE_INCOMPATIVEL: 0,
+      REPETICAO: 0,
+    };
+    for (const rej of rejectedArchive) {
+      const cats = new Set(rej.issues.map((i) => i.category));
+      cats.forEach((cat) => {
+        failureCountsByCategory[cat]++;
+      });
+    }
+
+    const templateMap = new Map<
+      TemplateId,
+      { templateId: TemplateId; familyCode: FamilyCode; questionCount: number }
+    >();
+    const subtopicMap = new Map<string, number>();
+    const conceptMap = new Map<
+      string,
+      {
+        familyCode: FamilyCode;
+        conceptId: string;
+        concept: string;
+        trapId: string;
+        trapCategory: string;
+        questionCount: number;
+      }
+    >();
+    const trapMap = new Map<
+      string,
+      { trapId: string; trapCategory: string; trapType: string; questionCount: number }
+    >();
+    const mathDiffMap = new Map<number, { requestedCount: number; estimatedCount: number }>();
+    const trapDiffMap = new Map<number, { requestedCount: number; validatedCount: number }>();
+
+    for (const item of approvedItems) {
+      const q = item.question;
+      const prevTpl = templateMap.get(q.templateId);
+      if (prevTpl) {
+        prevTpl.questionCount++;
+      } else {
+        templateMap.set(q.templateId, {
+          templateId: q.templateId,
+          familyCode: q.familyCode,
+          questionCount: 1,
+        });
+      }
+
+      subtopicMap.set(q.subtopic, (subtopicMap.get(q.subtopic) ?? 0) + 1);
+
+      const prevConcept = conceptMap.get(q.conceptId);
+      if (prevConcept) {
+        prevConcept.questionCount++;
+      } else {
+        conceptMap.set(q.conceptId, {
+          familyCode: q.familyCode,
+          conceptId: q.conceptId,
+          concept: q.conceptName,
+          trapId: q.trapId,
+          trapCategory: q.trapCategory,
+          questionCount: 1,
+        });
+      }
+
+      const prevTrap = trapMap.get(q.trapId);
+      if (prevTrap) {
+        prevTrap.questionCount++;
+      } else {
+        trapMap.set(q.trapId, {
+          trapId: q.trapId,
+          trapCategory: q.trapCategory,
+          trapType: q.trapType,
+          questionCount: 1,
+        });
+      }
+
+      const reqM = item.difficultyEvaluation.requested;
+      const estM = item.difficultyEvaluation.estimated;
+      mathDiffMap.set(reqM, {
+        requestedCount: (mathDiffMap.get(reqM)?.requestedCount ?? 0) + 1,
+        estimatedCount: mathDiffMap.get(reqM)?.estimatedCount ?? 0,
+      });
+      mathDiffMap.set(estM, {
+        requestedCount: mathDiffMap.get(estM)?.requestedCount ?? 0,
+        estimatedCount: (mathDiffMap.get(estM)?.estimatedCount ?? 0) + 1,
+      });
+
+      const reqT = q.requestedTrapDifficulty;
+      const valT = item.trapValidation.estimatedSubtlety;
+      trapDiffMap.set(reqT, {
+        requestedCount: (trapDiffMap.get(reqT)?.requestedCount ?? 0) + 1,
+        validatedCount: trapDiffMap.get(reqT)?.validatedCount ?? 0,
+      });
+      trapDiffMap.set(valT, {
+        requestedCount: trapDiffMap.get(valT)?.requestedCount ?? 0,
+        validatedCount: (trapDiffMap.get(valT)?.validatedCount ?? 0) + 1,
+      });
+    }
+
+    const generatorProblemsFound: string[] = [];
+    if (!configValid && configError) {
+      generatorProblemsFound.push(`Configuração inválida: ${configError}`);
+    }
+    if (rejectedArchive.length > 0) {
+      for (const rej of rejectedArchive.slice(0, 12)) {
+        const crits = rej.issues
+          .filter((i) => i.severity === 'critical')
+          .map((i) => `[${i.category}] ${i.code}: ${i.message}`);
+        generatorProblemsFound.push(
+          `[Vaga ${String(rej.slotIndex ?? 0).padStart(2, '0')} · Tent. ${rej.attemptNumber ?? 0} · ${rej.question.id}] Reprovada (${rej.rubric.total}/100) — ${crits.join(' ; ')}`
+        );
+      }
+      if (rejectedArchive.length > 12) {
+        generatorProblemsFound.push(
+          `... e mais ${rejectedArchive.length - 12} candidata(s) reprovada(s) registradas integralmente no arquivo.`
+        );
       }
     }
-  }
+    if (maxAttemptsReached) {
+      generatorProblemsFound.push(
+        `Limite máximo de tentativas (${maxAttempts}) atingido com ${approvedCount}/${targetCount} vagas preenchidas e ${unfilledSlotsCount} vaga(s) não preenchida(s).`
+      );
+    }
+    if (generatorProblemsFound.length === 0) {
+      generatorProblemsFound.push(
+        'Nenhuma candidata foi reprovada neste lote específico. Observação: 0 substituições indica ausência de falhas detectadas nesta seed — não comprova o mecanismo de substituição (use "Simular 3 falhas" ou os testes T17/T19–T21).'
+      );
+    }
 
-  const maxAttemptsReached = approvedItems.length < targetCount && attempts >= maxAttempts;
-  const approvedCount = approvedItems.length;
-  const rejectedCount = rejectedArchive.length;
-  const replacedCount = replacements.length;
-  const approvalRatePct =
-    attempts > 0 ? Number(((approvedCount / attempts) * 100).toFixed(1)) : 0;
+    const scalabilityStatus = !batchApproved
+      ? 'LOTE_PARCIAL_OU_REPROVADO'
+      : targetCount >= 50
+        ? 'LOTE_ESTRESSE_CONCLUIDO'
+        : 'LOTE_APROVADO_ESCALABILIDADE_NAO_DEMONSTRADA';
 
-  const scores = approvedItems.map((it) => it.rubric.total);
-  const averageScore =
-    scores.length > 0 ? Number((scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1)) : 0;
-  const minScore = scores.length > 0 ? Math.min(...scores) : 0;
+    const verdictText = !configValid
+      ? `Lote NÃO aprovado por erro de configuração: ${configError}`
+      : !batchApproved
+        ? `Lote NÃO aprovado: ${approvedCount} de ${targetCount} vagas preenchidas (${unfilledSlotsCount} vaga(s) em aberto) em ${attempts} tentativa(s) (limite ${maxAttempts}).`
+        : targetCount >= 50
+          ? `Lote de estresse de ${targetCount} questões concluído com ${approvedCount}/${targetCount} vagas preenchidas em ${attempts} tentativas (taxa por tentativa: ${attemptApprovalRatePct ?? 'N/A'}%; ${similarity.distinctStructuresCount} estruturas distintas, ${similarity.structuralRepetitionsInBatch} repetições estruturais ≤ ${maxStructuralPerTemplate}/estrutura e 0 repetições exatas).`
+          : `Lote atual aprovado (${approvedCount}/${targetCount} vagas preenchidas, taxa por tentativa ${attemptApprovalRatePct ?? 'N/A'}%, nota mínima ${minScore}/100 e zero erros críticos); escalabilidade para lotes maiores ainda não demonstrada apenas por este lote.`;
 
-  const similarity = analyzeBatchSimilarity(
-    approvedItems.map((it) => it.question),
-    exactRepetitionsRejected,
-    structuralRepetitionsRejected
-  );
+    const durationMs = Number((nowMs() - startTime).toFixed(2));
 
-  const batchApproved =
-    approvedCount === targetCount &&
-    minScore >= 90 &&
-    !maxAttemptsReached &&
-    approvedItems.every((it) => it.approved);
+    const draftReport: BatchAuditReport = {
+      reportVersion: '2.1.0',
+      seed,
+      stressMode: injectFaultsCount > 0 || (faultAttemptNumbers?.length ?? 0) > 0 || targetCount >= 50,
+      generatedAtIso: new Date().toISOString(),
+      durationMs,
+      configValid,
+      configError,
+      config: {
+        subject: 'Aritmética',
+        subjectId: 'ARITMETICA',
+        mathDifficultyTarget: `${requestedMathDifficulty}/5`,
+        trapDifficultyTarget: `${requestedTrapDifficulty}/5`,
+        requestedMathDifficulty,
+        requestedTrapDifficulty,
+        targetCount,
+        maxAttempts,
+        maxStructuralPerTemplate,
+        injectFaultsCount,
+        ...(faultAttemptNumbers ? { faultAttemptNumbers } : {}),
+      },
+      items: approvedItems,
+      rejectedArchive,
+      slotRecords,
+      replacements,
+      similarity,
+      summary: {
+        requestedCount: targetCount,
+        totalAttempts: attempts,
+        generatedCandidatesCount,
+        attemptsWithoutValidCandidate,
+        maxAttemptsReached,
+        totalEvaluated: generatedCandidatesCount,
+        firstPassApprovedCount,
+        approvedCount,
+        finalEnteredAsReplacementCount,
+        rejectedCount,
+        rejectedByExactRepetitionCount: exactRepetitionsRejected,
+        rejectedByStructuralRepetitionCount: structuralRepetitionsRejected,
+        rejectedSlotsCount,
+        replacedCount,
+        revalidatedCount,
+        unfilledSlotsCount,
+        attemptApprovalRatePct,
+        attemptRejectionRatePct,
+        batchFillRatePct,
+        replacementRatePct,
+        approvalRatePct: attemptApprovalRatePct,
+        averageScore,
+        minScore,
+        batchApproved,
+      },
+      invariantChecks: [],
+      failureCountsByCategory,
+      templateDistribution: Array.from(templateMap.values()).sort((a, b) =>
+        a.templateId.localeCompare(b.templateId)
+      ),
+      subtopicDistribution: Array.from(subtopicMap.entries())
+        .map(([subtopic, questionCount]) => ({ subtopic, questionCount }))
+        .sort((a, b) => b.questionCount - a.questionCount),
+      conceptDistribution: Array.from(conceptMap.values()).sort((a, b) =>
+        a.conceptId.localeCompare(b.conceptId)
+      ),
+      trapDistribution: Array.from(trapMap.values()).sort((a, b) =>
+        a.trapId.localeCompare(b.trapId)
+      ),
+      mathDifficultyDistribution: Array.from(mathDiffMap.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([level, counts]) => ({ level, ...counts })),
+      trapDifficultyDistribution: Array.from(trapDiffMap.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([level, counts]) => ({ level, ...counts })),
+      generatorProblemsFound,
+      verificationBoundaries: {
+        automatedFacts: [
+          'Cálculo matemático independente via frações racionais exatas (BigInt) e parser AST recursivo (sem eval() nem SymPy externo).',
+          'Comparação canônica de todas as alternativas e rejeição de equivalências (ex.: 1/2 = 2/4 = 0,5 = 50%).',
+          'Reprodução independente da rota de erro de cada armadilha e confirmação de presença nos distratores sem ambiguidade.',
+          'Rastreamento por vaga (slotRecords) com invariantes verificadas automaticamente para tentativas, rejeições e substituições.',
+          'Detecção de repetição exata, estrutural (assinatura e esqueleto matemático normalizado) e similaridade próxima.',
+        ],
+        heuristicEstimates: [
+          'Classificação de dificuldade matemática (1–5) estimada por rubrica estrutural de 7 fatores (0–20 pontos), sensível à complexidade da instância.',
+          'Sutileza da armadilha (0–5) estimada por 5 critérios verificáveis (reprodutibilidade, distrator, etapa conceitual, suporte por rotas, multicamada).',
+          'Nota complementar (0–100) indica ausência de falhas detectadas pelas regras atuais, não perfeição pedagógica.',
+        ],
+        pendingHumanReview: [
+          'Coerência semântica e fluidez editorial dos enunciados em português.',
+          'Calibração psicométrica empírica (TRI/aplicação com estudantes reais) para dificuldade observada.',
+        ],
+      },
+      conclusion: {
+        scalabilityStatus,
+        readyForLargerBatches: targetCount >= 50 && batchApproved && injectFaultsCount === 0,
+        verdictText,
+        caveats: [
+          `Catálogo atual possui ${ALL_ARITHMETIC_TEMPLATES.length} moldes estruturais distintos de Aritmética; lotes acima de ${ALL_ARITHMETIC_TEMPLATES.length} questões usam reutilização controlada de estruturas com parâmetros diferentes (teto: ${maxStructuralPerTemplate}/estrutura).`,
+          'A verificação matemática usa motor racional exato próprio em TypeScript (BigInt), sem eval() nem CAS externo.',
+          'Estimativas de dificuldade e sutileza são heurísticas estruturais e não comprovam dificuldade empírica com estudantes.',
+        ],
+      },
+    };
 
-  // Failure counts by category across all rejected candidates
-  const failureCountsByCategory: Record<RejectionCategory, number> = {
-    ERRO_MATEMATICO: 0,
-    VIOLACAO_RESTRICAO: 0,
-    PROBLEMA_TEXTO: 0,
-    PROBLEMA_DISTRATOR: 0,
-    ARMADILHA_INVALIDA: 0,
-    DIFICULDADE_INCOMPATIVEL: 0,
-    REPETICAO: 0,
+    draftReport.invariantChecks = validateBatchMetricInvariants(draftReport);
+    return draftReport;
   };
-  for (const rej of rejectedArchive) {
-    const cats = new Set(rej.issues.map((i) => i.category));
-    cats.forEach((cat) => {
-      failureCountsByCategory[cat]++;
-    });
-  }
-
-  // Distributions with separated familyCode, conceptId, trapId
-  const subtopicMap = new Map<string, number>();
-  const conceptMap = new Map<
-    string,
-    {
-      familyCode: FamilyCode;
-      conceptId: string;
-      concept: string;
-      trapId: string;
-      trapCategory: string;
-      questionCount: number;
-    }
-  >();
-  const trapMap = new Map<
-    string,
-    { trapId: string; trapCategory: string; trapType: string; questionCount: number }
-  >();
-  const mathDiffMap = new Map<number, { requestedCount: number; estimatedCount: number }>();
-  const trapDiffMap = new Map<number, { requestedCount: number; validatedCount: number }>();
-
-  for (const item of approvedItems) {
-    const q = item.question;
-    subtopicMap.set(q.subtopic, (subtopicMap.get(q.subtopic) ?? 0) + 1);
-
-    const prevConcept = conceptMap.get(q.conceptId);
-    if (prevConcept) {
-      prevConcept.questionCount++;
-    } else {
-      conceptMap.set(q.conceptId, {
-        familyCode: q.familyCode,
-        conceptId: q.conceptId,
-        concept: q.conceptName,
-        trapId: q.trapId,
-        trapCategory: q.trapCategory,
-        questionCount: 1,
-      });
-    }
-
-    const prevTrap = trapMap.get(q.trapId);
-    if (prevTrap) {
-      prevTrap.questionCount++;
-    } else {
-      trapMap.set(q.trapId, {
-        trapId: q.trapId,
-        trapCategory: q.trapCategory,
-        trapType: q.trapType,
-        questionCount: 1,
-      });
-    }
-
-    const reqM = item.difficultyEvaluation.requested;
-    const estM = item.difficultyEvaluation.estimated;
-    mathDiffMap.set(reqM, {
-      requestedCount: (mathDiffMap.get(reqM)?.requestedCount ?? 0) + 1,
-      estimatedCount: mathDiffMap.get(reqM)?.estimatedCount ?? 0,
-    });
-    mathDiffMap.set(estM, {
-      requestedCount: mathDiffMap.get(estM)?.requestedCount ?? 0,
-      estimatedCount: (mathDiffMap.get(estM)?.estimatedCount ?? 0) + 1,
-    });
-
-    const reqT = q.requestedTrapDifficulty;
-    const valT = item.trapValidation.estimatedSubtlety;
-    trapDiffMap.set(reqT, {
-      requestedCount: (trapDiffMap.get(reqT)?.requestedCount ?? 0) + 1,
-      validatedCount: trapDiffMap.get(reqT)?.validatedCount ?? 0,
-    });
-    trapDiffMap.set(valT, {
-      requestedCount: trapDiffMap.get(valT)?.requestedCount ?? 0,
-      validatedCount: (trapDiffMap.get(valT)?.validatedCount ?? 0) + 1,
-    });
-  }
-
-  const generatorProblemsFound: string[] = [];
-  if (rejectedArchive.length > 0) {
-    for (const rej of rejectedArchive.slice(0, 12)) {
-      const crits = rej.issues
-        .filter((i) => i.severity === 'critical')
-        .map((i) => `[${i.category}] ${i.code}: ${i.message}`);
-      generatorProblemsFound.push(
-        `[${rej.question.id}] Reprovada (${rej.rubric.total}/100) — ${crits.join(' ; ')}`
-      );
-    }
-    if (rejectedArchive.length > 12) {
-      generatorProblemsFound.push(
-        `... e mais ${rejectedArchive.length - 12} candidata(s) reprovada(s) registradas no arquivo completo.`
-      );
-    }
-  }
-  if (maxAttemptsReached) {
-    generatorProblemsFound.push(
-      `Limite máximo de tentativas (${maxAttempts}) atingido com apenas ${approvedCount}/${targetCount} questões aprovadas.`
-    );
-  }
-  if (generatorProblemsFound.length === 0) {
-    generatorProblemsFound.push(
-      'Nenhuma candidata foi reprovada neste lote específico. Observação: 0 substituições indica ausência de falhas detectadas neste seed — não comprova o mecanismo de substituição (use "Simular falhas" ou a suíte de testes para exercitá-lo).'
-    );
-  }
-
-  const scalabilityStatus = !batchApproved
-    ? 'LOTE_PARCIAL_OU_REPROVADO'
-    : targetCount >= 50
-      ? 'LOTE_ESTRESSE_CONCLUIDO'
-      : 'LOTE_APROVADO_ESCALABILIDADE_NAO_DEMONSTRADA';
-
-  const verdictText = !batchApproved
-    ? `Lote NÃO aprovado: apenas ${approvedCount} de ${targetCount} questões atingiram os critérios obrigatórios em ${attempts} tentativas (limite ${maxAttempts}). Verifique os motivos categorizados de rejeição antes de escalar.`
-    : targetCount >= 50
-      ? `Lote de estresse de ${targetCount} questões concluído com ${approvedCount}/${targetCount} aprovadas em ${attempts} tentativas (${similarity.distinctStructuresCount} estruturas distintas, ${similarity.structuralRepetitionsInBatch} repetições estruturais dentro do teto de ${maxStructuralPerTemplate}/molde e 0 repetições exatas).`
-      : `Lote atual aprovado (${approvedCount}/${targetCount} válidas com nota mínima ${minScore}/100 e zero erros críticos); escalabilidade para lotes maiores ainda não demonstrada apenas por este lote — execute o lote de estresse de 50 questões e a bateria de 10 sementes para evidência estatística.`;
-
-  const durationMs = Number((nowMs() - startTime).toFixed(2));
 
   return {
-    reportVersion: '2.0.0',
-    seed,
-    stressMode: injectFaultsCount > 0 || targetCount >= 50,
-    generatedAtIso: new Date().toISOString(),
-    durationMs,
-    config: {
-      subject: 'Aritmética',
-      subjectId: 'ARITMETICA',
-      mathDifficultyTarget: `${requestedMathDifficulty}/5`,
-      trapDifficultyTarget: `${requestedTrapDifficulty}/5`,
-      requestedMathDifficulty,
-      requestedTrapDifficulty,
-      targetCount,
-      maxAttempts,
-      maxStructuralPerTemplate,
-      injectFaultsCount,
-    },
-    items: approvedItems,
-    rejectedArchive,
-    replacements,
-    similarity,
-    summary: {
-      requestedCount: targetCount,
-      generatedCandidatesCount: attempts,
-      totalAttempts: attempts,
-      maxAttemptsReached,
-      totalEvaluated: attempts,
-      approvedCount,
-      rejectedCount,
-      replacedCount,
-      revalidatedCount,
-      approvalRatePct,
-      averageScore,
-      minScore,
-      batchApproved,
-    },
-    failureCountsByCategory,
-    subtopicDistribution: Array.from(subtopicMap.entries())
-      .map(([subtopic, questionCount]) => ({ subtopic, questionCount }))
-      .sort((a, b) => b.questionCount - a.questionCount),
-    conceptDistribution: Array.from(conceptMap.values()).sort((a, b) =>
-      a.conceptId.localeCompare(b.conceptId)
-    ),
-    trapDistribution: Array.from(trapMap.values()).sort((a, b) =>
-      a.trapId.localeCompare(b.trapId)
-    ),
-    mathDifficultyDistribution: Array.from(mathDiffMap.entries())
-      .sort((a, b) => a[0] - b[0])
-      .map(([level, counts]) => ({ level, ...counts })),
-    trapDifficultyDistribution: Array.from(trapDiffMap.entries())
-      .sort((a, b) => a[0] - b[0])
-      .map(([level, counts]) => ({ level, ...counts })),
-    generatorProblemsFound,
-    verificationBoundaries: {
-      automatedFacts: [
-        'Cálculo matemático independente via frações racionais exatas (BigInt) e parser AST recursivo (sem SymPy externo).',
-        'Comparação matemática canônica de todas as alternativas e rejeição de equivalências (ex.: 1/2 = 2/4 = 0,5 = 50%).',
-        'Reprodução independente da rota de erro de cada armadilha e confirmação de presença nos distratores.',
-        'Detecção de repetição exata (enunciado e instância parametrizada), estrutural (assinatura canônica) e similaridade próxima.',
-      ],
-      heuristicEstimates: [
-        'Classificação de dificuldade matemática (1–5) estimada por rubrica estrutural de 7 fatores (0–20 pontos).',
-        'Nível de sutileza da armadilha (0–5) estimado por regras estruturais e quantidade de rotas de erro.',
-        'Nota complementar de qualidade (0–100) — nota 100/100 indica ausência de falhas detectadas pelas regras atuais, não perfeição pedagógica absoluta.',
-      ],
-      pendingHumanReview: [
-        'Coerência semântica completa de enunciados contextualizados em língua portuguesa.',
-        'Calibração psicométrica empírica (dificuldade real e poder discriminativo via aplicação com estudantes).',
-      ],
-    },
-    conclusion: {
-      scalabilityStatus,
-      readyForLargerBatches: targetCount >= 50 && batchApproved && injectFaultsCount === 0,
-      verdictText,
-      caveats: [
-        `Catálogo atual possui ${ALL_ARITHMETIC_TEMPLATES.length} moldes estruturais distintos de Aritmética; lotes acima de ${ALL_ARITHMETIC_TEMPLATES.length} questões exigem reutilização controlada de estruturas com parâmetros diferentes (teto configurado: ${maxStructuralPerTemplate}/estrutura).`,
-        'A verificação matemática usa motor racional exato próprio em TypeScript (BigInt), sem dependência de SymPy ou CAS externo.',
-        'A nota 100/100 e a classificação 3/5 são verificações técnicas/heurísticas e não substituem revisão pedagógica e validação psicométrica.',
-      ],
-    },
+    totalStepsUpperBound: maxAttempts,
+    configValid,
+    isDone,
+    step,
+    finalize,
   };
+}
+
+/**
+ * Controlled batch generation & validation flow (synchronous entry point).
+ */
+export function runControlledBatch(partialConfig: Partial<BatchConfig> = {}): BatchAuditReport {
+  const stepper = createControlledBatchStepper(partialConfig);
+  while (!stepper.isDone()) {
+    stepper.step();
+  }
+  return stepper.finalize();
 }
 
 /**
@@ -1382,15 +1745,49 @@ export function runStress50Batch(seed = 202650): BatchAuditReport {
     requestedMathDifficulty: 3,
     requestedTrapDifficulty: 4,
     maxAttempts: 400,
-    maxStructuralPerTemplate: 3, // 18 templates * 3 = 54 capacity >= 50 without any exact duplicates
+    maxStructuralPerTemplate: 3,
     injectFaultsCount: 0,
     allowDifficultyFlexibility: true,
   });
 }
 
 /**
- * Executes 10 independent 10-question batches across 10 distinct seeds (Part 7),
- * measuring cross-seed exact duplicates, coverage, approval/replacement rates, and determinism.
+ * Produces a deterministic snapshot excluding timing/ISO timestamps for strict equality verification.
+ */
+export function buildDeterministicReportFingerprint(report: BatchAuditReport): string {
+  const normalized = {
+    reportVersion: report.reportVersion,
+    seed: report.seed,
+    configValid: report.configValid,
+    configError: report.configError,
+    config: report.config,
+    summary: report.summary,
+    failureCountsByCategory: report.failureCountsByCategory,
+    slotRecords: report.slotRecords,
+    replacements: report.replacements,
+    items: report.items.map((it) => ({
+      id: it.question.id,
+      slotIndex: it.slotIndex,
+      attemptNumber: it.attemptNumber,
+      templateId: it.question.templateId,
+      statement: it.question.statement,
+      correctAnswer: it.question.correctAnswer,
+      score: it.rubric.total,
+      replacedFromId: it.replacedFromId ?? null,
+    })),
+    rejectedArchive: report.rejectedArchive.map((r) => ({
+      id: r.question.id,
+      slotIndex: r.slotIndex,
+      attemptNumber: r.attemptNumber,
+      codes: r.issues.map((i) => i.code),
+    })),
+  };
+  return JSON.stringify(normalized);
+}
+
+/**
+ * Executes 10 independent 10-question batches across distinct seeds,
+ * measuring cross-seed exact duplicates, coverage, approval/fill/replacement rates, and determinism.
  */
 export function runMultiSeedStabilitySuite(
   seeds: number[] = [202601, 202602, 202603, 202604, 202605, 202606, 202607, 202608, 202609, 202610]
@@ -1403,12 +1800,14 @@ export function runMultiSeedStabilitySuite(
 
   let totalQuestionsApproved = 0;
   let totalQuestionsRequested = 0;
+  let totalUnfilledSlots = 0;
   let totalAttempts = 0;
   let totalRejected = 0;
+  let totalRejectedSlots = 0;
   let totalReplaced = 0;
   let crossSeedExactDuplicates = 0;
 
-  let firstBatchSnapshot = '';
+  let firstBatchFingerprint = '';
 
   for (let idx = 0; idx < seeds.length; idx++) {
     const s = seeds[idx];
@@ -1422,19 +1821,15 @@ export function runMultiSeedStabilitySuite(
     });
 
     if (idx === 0) {
-      firstBatchSnapshot = JSON.stringify(
-        batch.items.map((it) => ({
-          id: it.question.id,
-          stmt: it.question.statement,
-          ans: it.question.correctAnswer,
-        }))
-      );
+      firstBatchFingerprint = buildDeterministicReportFingerprint(batch);
     }
 
     totalQuestionsApproved += batch.summary.approvedCount;
     totalQuestionsRequested += batch.summary.requestedCount;
+    totalUnfilledSlots += batch.summary.unfilledSlotsCount;
     totalAttempts += batch.summary.totalAttempts;
     totalRejected += batch.summary.rejectedCount;
+    totalRejectedSlots += batch.summary.rejectedSlotsCount;
     totalReplaced += batch.summary.replacedCount;
 
     for (const item of batch.items) {
@@ -1456,45 +1851,50 @@ export function runMultiSeedStabilitySuite(
       seed: s,
       requestedCount: batch.summary.requestedCount,
       approvedCount: batch.summary.approvedCount,
+      unfilledSlotsCount: batch.summary.unfilledSlotsCount,
       rejectedCount: batch.summary.rejectedCount,
+      rejectedSlotsCount: batch.summary.rejectedSlotsCount,
       replacedCount: batch.summary.replacedCount,
       attempts: batch.summary.totalAttempts,
-      approvalRatePct: batch.summary.approvalRatePct,
+      attemptApprovalRatePct: batch.summary.attemptApprovalRatePct,
+      batchFillRatePct: batch.summary.batchFillRatePct,
+      approvalRatePct: batch.summary.attemptApprovalRatePct,
       subtopicsCovered: batch.subtopicDistribution.length,
       batchApproved: batch.summary.batchApproved,
       rejectionSummary: activeRejCats.length > 0 ? activeRejCats.join(', ') : 'Nenhuma rejeição',
     });
   }
 
-  // Deterministic reproducibility check on first seed
-  const replay = runControlledBatch({
-    targetCount: 10,
-    seed: seeds[0],
-    requestedMathDifficulty: 3,
-    requestedTrapDifficulty: 4,
-    maxStructuralPerTemplate: 1,
-    injectFaultsCount: 0,
-  });
-  const replaySnapshot = JSON.stringify(
-    replay.items.map((it) => ({
-      id: it.question.id,
-      stmt: it.question.statement,
-      ans: it.question.correctAnswer,
-    }))
-  );
+  // Deterministic reproducibility check on first seed (full report fingerprint excluding duration/timestamp)
+  const replay =
+    seeds.length > 0
+      ? runControlledBatch({
+          targetCount: 10,
+          seed: seeds[0],
+          requestedMathDifficulty: 3,
+          requestedTrapDifficulty: 4,
+          maxStructuralPerTemplate: 1,
+          injectFaultsCount: 0,
+        })
+      : null;
+  const replayFingerprint = replay ? buildDeterministicReportFingerprint(replay) : '';
 
   return {
     seedsTested: seeds,
     batchSize: 10,
     totalQuestionsApproved,
     totalQuestionsRequested,
+    totalUnfilledSlots,
     totalAttempts,
     totalRejected,
+    totalRejectedSlots,
     totalReplaced,
+    aggregateAttemptApprovalRatePct: roundPct(totalQuestionsApproved, totalAttempts),
+    aggregateBatchFillRatePct: roundPct(totalQuestionsApproved, totalQuestionsRequested),
     crossSeedExactDuplicates,
     crossSeedDistinctConcepts: distinctConcepts.size,
     crossSeedDistinctTraps: distinctTraps.size,
-    deterministicReproducibilityPassed: firstBatchSnapshot === replaySnapshot,
+    deterministicReproducibilityPassed: seeds.length === 0 || firstBatchFingerprint === replayFingerprint,
     durationMs: Number((nowMs() - start).toFixed(2)),
     rows,
   };

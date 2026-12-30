@@ -74,13 +74,22 @@ export interface TrapSpecification {
   requestedTrapDifficulty: number; // 0..5
 }
 
+export interface TrapSubtletyBreakdown {
+  reproducibleAndDistinct: number; // 0..1
+  plausibleDistractor: number; // 0..1
+  nonTrivialConceptualStep: number; // 0..1
+  supportedByMultipleErrorRoutes: number; // 0..1
+  multiLayerOrHighDiscrimination: number; // 0..1
+}
+
 export interface TrapValidationResult {
   proven: boolean;
-  estimatedSubtlety: number; // 0..5 computed independently
+  estimatedSubtlety: number; // 0..5 computed independently by verifiable criteria
   matchesRequested: boolean;
   reproducedWrongValue: string;
   foundInDistractors: boolean;
   matchedDistractorLetter: string | null;
+  subtletyBreakdown: TrapSubtletyBreakdown;
   proofTrace: string;
   issues: string[];
 }
@@ -101,6 +110,8 @@ export interface DifficultyRubricResult {
   estimated: number; // 1..5 computed by rubric
   matchesRequested: boolean;
   divergence: number; // estimated - requested
+  confidence: 'estrutural_padrao' | 'baixa_confianca';
+  empiricalDifficultyStatus: string;
   factors: DifficultyFactorScores;
   rationale: string;
   disclaimer: string;
@@ -327,17 +338,46 @@ export interface QuestionAuditResult {
   issues: ValidationIssue[];
   pendingHumanChecks: string[];
   justification: string;
+  slotIndex?: number;
+  attemptNumber?: number;
   replacedFromId?: string;
 }
 
+export interface SlotAttemptEntry {
+  attemptNumber: number;
+  candidateId: string | null;
+  templateId: TemplateId | null;
+  outcome: 'approved' | 'rejected' | 'no_candidate';
+  revalidationStatus: 'primeira_avaliacao' | 'revalidada_como_substituta' | 'reprovada' | 'sem_candidato';
+  rejectionCategories: RejectionCategory[];
+  rejectionReason: string | null;
+  comparisonRuleApplied?: string;
+}
+
+export interface SlotAuditRecord {
+  slotIndex: number; // 1-based slot number (1..targetCount)
+  status: 'filled_initial' | 'filled_after_replacement' | 'unfilled';
+  requiredReplacement: boolean;
+  replacementCompleted: boolean;
+  initialRejectedCandidateId: string | null;
+  rejectedCandidateIds: string[];
+  finalApprovedCandidateId: string | null;
+  attempts: SlotAttemptEntry[];
+}
+
 export interface ReplacementRecord {
+  slotIndex: number;
   rejectedId: string;
+  rejectedAttemptNumber: number;
   rejectedTemplateId: TemplateId;
   rejectedScore: number;
+  intermediateRejectedIds: string[];
   categories: RejectionCategory[];
   criticalErrors: string[];
   replacedById: string;
+  replacedByAttemptNumber: number;
   replacedByTemplateId: TemplateId;
+  revalidationPassed: boolean;
   reason: string;
 }
 
@@ -349,6 +389,7 @@ export interface SimilarityReport {
     idA: string;
     idB: string;
     procedureFingerprint: string;
+    ruleApplied: string;
     reason: string;
   }>;
   distinctStructuresCount: number;
@@ -363,7 +404,15 @@ export interface BatchConfig {
   maxAttempts: number;
   maxStructuralPerTemplate: number;
   injectFaultsCount: number;
+  /** Optional explicit 1-based attempt numbers where defective faults should be injected (for deterministic consecutive-failure tests) */
+  faultAttemptNumbers?: number[];
   allowDifficultyFlexibility: boolean;
+}
+
+export interface MetricInvariantCheck {
+  name: string;
+  passed: boolean;
+  detail: string;
 }
 
 export interface BatchAuditReport {
@@ -372,6 +421,8 @@ export interface BatchAuditReport {
   stressMode: boolean;
   generatedAtIso: string;
   durationMs: number;
+  configValid: boolean;
+  configError: string | null;
   config: {
     subject: string;
     subjectId: SubjectId;
@@ -383,27 +434,51 @@ export interface BatchAuditReport {
     maxAttempts: number;
     maxStructuralPerTemplate: number;
     injectFaultsCount: number;
+    faultAttemptNumbers?: number[];
   };
   items: QuestionAuditResult[];
   rejectedArchive: QuestionAuditResult[];
+  slotRecords: SlotAuditRecord[];
   replacements: ReplacementRecord[];
   similarity: SimilarityReport;
   summary: {
     requestedCount: number;
-    generatedCandidatesCount: number;
     totalAttempts: number;
+    generatedCandidatesCount: number;
+    attemptsWithoutValidCandidate: number;
     maxAttemptsReached: boolean;
     totalEvaluated: number;
+    firstPassApprovedCount: number;
     approvedCount: number;
+    finalEnteredAsReplacementCount: number;
     rejectedCount: number;
+    rejectedByExactRepetitionCount: number;
+    rejectedByStructuralRepetitionCount: number;
+    rejectedSlotsCount: number;
     replacedCount: number;
     revalidatedCount: number;
-    approvalRatePct: number;
-    averageScore: number;
-    minScore: number;
+    unfilledSlotsCount: number;
+    /** approvedCount / totalAttempts * 100 (null when totalAttempts === 0) */
+    attemptApprovalRatePct: number | null;
+    /** rejectedCount / totalAttempts * 100 (null when totalAttempts === 0) */
+    attemptRejectionRatePct: number | null;
+    /** approvedCount / requestedCount * 100 (null when requestedCount === 0) */
+    batchFillRatePct: number | null;
+    /** replacedCount / rejectedSlotsCount * 100 (null when rejectedSlotsCount === 0) */
+    replacementRatePct: number | null;
+    /** Backward-compatible alias equal to attemptApprovalRatePct (null when denominator is 0) */
+    approvalRatePct: number | null;
+    averageScore: number | null;
+    minScore: number | null;
     batchApproved: boolean;
   };
+  invariantChecks: MetricInvariantCheck[];
   failureCountsByCategory: Record<RejectionCategory, number>;
+  templateDistribution: Array<{
+    templateId: TemplateId;
+    familyCode: FamilyCode;
+    questionCount: number;
+  }>;
   subtopicDistribution: Array<{
     subtopic: string;
     questionCount: number;
@@ -453,10 +528,15 @@ export interface MultiSeedBatchRow {
   seed: number;
   requestedCount: number;
   approvedCount: number;
+  unfilledSlotsCount: number;
   rejectedCount: number;
+  rejectedSlotsCount: number;
   replacedCount: number;
   attempts: number;
-  approvalRatePct: number;
+  attemptApprovalRatePct: number | null;
+  batchFillRatePct: number | null;
+  /** Backward-compatible alias equal to attemptApprovalRatePct */
+  approvalRatePct: number | null;
   subtopicsCovered: number;
   batchApproved: boolean;
   rejectionSummary: string;
@@ -467,9 +547,13 @@ export interface MultiSeedStabilityReport {
   batchSize: number;
   totalQuestionsApproved: number;
   totalQuestionsRequested: number;
+  totalUnfilledSlots: number;
   totalAttempts: number;
   totalRejected: number;
+  totalRejectedSlots: number;
   totalReplaced: number;
+  aggregateAttemptApprovalRatePct: number | null;
+  aggregateBatchFillRatePct: number | null;
   crossSeedExactDuplicates: number;
   crossSeedDistinctConcepts: number;
   crossSeedDistinctTraps: number;

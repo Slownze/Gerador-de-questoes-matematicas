@@ -1,6 +1,10 @@
 import { useState } from 'react';
 import { Check, CheckCircle2, Copy, Download, ShieldCheck, XCircle } from 'lucide-react';
-import { JsonRoundTripCheck, importAndValidateBatchJson } from '../math/reportMarkdown';
+import {
+  CURRENT_SCHEMA_VERSION,
+  JsonRoundTripCheck,
+  importAndValidateBatchJson,
+} from '../math/reportMarkdown';
 
 interface ExportSectionProps {
   markdown: string;
@@ -58,8 +62,9 @@ export function ExportSection({ markdown, jsonExport, seed }: ExportSectionProps
             Exportar Relatório Completo (Markdown e JSON)
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Exporte em Markdown legível ou JSON estruturado reprodutível (sem chaves privadas), com
-            validação de reimportação sem perda de dados.
+            Exporte em Markdown legível ou JSON estruturado reprodutível (schema v
+            {CURRENT_SCHEMA_VERSION}, sem chaves privadas), com validação de versão e preservação de
+            campos desconhecidos seguros.
           </p>
         </div>
 
@@ -198,10 +203,16 @@ export function ExportSection({ markdown, jsonExport, seed }: ExportSectionProps
               <div className="space-y-0.5">
                 <div className="font-semibold">
                   {roundTripResult.valid
-                    ? 'Round-trip aprovado'
+                    ? `Round-trip aprovado (schema v${roundTripResult.schemaVersion})`
                     : 'Falha na validação do JSON'}
                 </div>
                 <div>{roundTripResult.message}</div>
+                {roundTripResult.unknownFieldsPreserved.length > 0 && (
+                  <div className="font-mono text-[11px] text-emerald-800">
+                    Campos extras preservados sem perda:{' '}
+                    {roundTripResult.unknownFieldsPreserved.join(', ')}
+                  </div>
+                )}
               </div>
             </div>
           )}

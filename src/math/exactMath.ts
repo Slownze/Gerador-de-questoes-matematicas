@@ -44,9 +44,12 @@ export function exactIntSqrt(n: bigint): bigint | null {
   return x0 * x0 === n ? x0 : null;
 }
 
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const MAX_RATIONAL_EXP = 500;
+
 export function gcd(a: number, b: number): number {
-  if (!Number.isInteger(a) || !Number.isInteger(b)) {
-    throw new MathDomainError('PARAMETRO_INVALIDO', `MDC requer inteiros: (${a}, ${b}).`);
+  if (!Number.isInteger(a) || !Number.isInteger(b) || !Number.isSafeInteger(a) || !Number.isSafeInteger(b)) {
+    throw new MathDomainError('PARAMETRO_INVALIDO', `MDC requer inteiros seguros: (${a}, ${b}).`);
   }
   if (a === 0 && b === 0) {
     throw new MathDomainError('PARAMETRO_INVALIDO', 'MDC(0, 0) é indefinido.');
@@ -55,22 +58,42 @@ export function gcd(a: number, b: number): number {
 }
 
 export function lcm(a: number, b: number): number {
-  if (!Number.isInteger(a) || !Number.isInteger(b) || a <= 0 || b <= 0) {
+  if (
+    !Number.isInteger(a) ||
+    !Number.isInteger(b) ||
+    !Number.isSafeInteger(a) ||
+    !Number.isSafeInteger(b) ||
+    a <= 0 ||
+    b <= 0
+  ) {
     throw new MathDomainError(
       'PARAMETRO_INVALIDO',
-      `MMC requer inteiros positivos; recebido (${a}, ${b}).`
+      `MMC requer inteiros positivos seguros; recebido (${a}, ${b}).`
     );
   }
   const ba = BigInt(a);
   const bb = BigInt(b);
-  return Number((ba / bigGcd(ba, bb)) * bb);
+  const res = (ba / bigGcd(ba, bb)) * bb;
+  if (res > MAX_SAFE_BIGINT) {
+    throw new MathDomainError(
+      'PARAMETRO_INVALIDO',
+      `MMC(${a}, ${b}) = ${res.toString()} excede Number.MAX_SAFE_INTEGER; use BigInt diretamente.`
+    );
+  }
+  return Number(res);
 }
 
 export function euclideanMod(a: number, m: number): number {
-  if (!Number.isInteger(a) || !Number.isInteger(m) || m <= 0) {
+  if (
+    !Number.isInteger(a) ||
+    !Number.isInteger(m) ||
+    !Number.isSafeInteger(a) ||
+    !Number.isSafeInteger(m) ||
+    m <= 0
+  ) {
     throw new MathDomainError(
       'PARAMETRO_INVALIDO',
-      `Divisão euclidiana requer divisor inteiro positivo; recebido (${a}, ${m}).`
+      `Divisão euclidiana requer divisor inteiro positivo seguro; recebido (${a}, ${m}).`
     );
   }
   const r = a % m;
@@ -91,11 +114,11 @@ export class Rational {
   readonly den: bigint;
 
   constructor(num: bigint | number, den: bigint | number = 1n) {
-    if (typeof num === 'number' && !Number.isInteger(num)) {
-      throw new MathDomainError('PARAMETRO_INVALIDO', `Numerador deve ser inteiro exato: ${num}`);
+    if (typeof num === 'number' && (!Number.isInteger(num) || !Number.isSafeInteger(num))) {
+      throw new MathDomainError('PARAMETRO_INVALIDO', `Numerador deve ser inteiro seguro exato: ${num}`);
     }
-    if (typeof den === 'number' && !Number.isInteger(den)) {
-      throw new MathDomainError('PARAMETRO_INVALIDO', `Denominador deve ser inteiro exato: ${den}`);
+    if (typeof den === 'number' && (!Number.isInteger(den) || !Number.isSafeInteger(den))) {
+      throw new MathDomainError('PARAMETRO_INVALIDO', `Denominador deve ser inteiro seguro exato: ${den}`);
     }
     const n = typeof num === 'bigint' ? num : BigInt(num);
     const d = typeof den === 'bigint' ? den : BigInt(den);
@@ -149,8 +172,14 @@ export class Rational {
   }
 
   pow(exp: number): Rational {
-    if (!Number.isInteger(exp)) {
-      throw new MathDomainError('PARAMETRO_INVALIDO', `Expoente deve ser inteiro: ${exp}`);
+    if (!Number.isInteger(exp) || !Number.isSafeInteger(exp)) {
+      throw new MathDomainError('PARAMETRO_INVALIDO', `Expoente deve ser inteiro seguro: ${exp}`);
+    }
+    if (Math.abs(exp) > MAX_RATIONAL_EXP) {
+      throw new MathDomainError(
+        'PARAMETRO_INVALIDO',
+        `Expoente ${exp} excede o limite seguro (±${MAX_RATIONAL_EXP}) para aritmética exata.`
+      );
     }
     if (exp === 0) {
       if (this.num === 0n) {
