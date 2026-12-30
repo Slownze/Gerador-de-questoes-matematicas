@@ -1,0 +1,390 @@
+GERADOR E AUDITOR DE QUESTÕES MATEMÁTICAS
+
+OBJETIVO GERAL
+
+Analise o projeto atualmente aberto no Google AI Studio e implemente melhorias no gerador e no auditor de questões matemáticas. Trabalhe sobre o código existente. Preserve a interface, os componentes, os recursos e a identidade visual que já funcionam. Não reconstrua o aplicativo do zero e não substitua partes funcionais sem necessidade.
+
+O objetivo imediato é transformar o protótipo atual de auditoria de questões de Aritmética em uma ferramenta confiável de geração, validação e controle de qualidade. A arquitetura também deverá permitir a expansão futura para Álgebra, Equações e Funções, mas não implemente essas novas áreas agora se isso comprometer a qualidade da etapa atual.
+
+
+CONTEXTO VISUAL E FUNCIONAL OBSERVADO NA VERSÃO ATUAL — PRESERVAR COMO LINHA DE BASE
+
+A versão atual foi apresentada nas capturas de tela antes destas alterações. Ela já possui uma interface organizada e deve ser preservada. As telas observadas incluem:
+- Resumo da auditoria, com veredito do lote, indicadores, distribuição por conceito/armadilha, problemas encontrados e conclusão.
+- Página com 10 questões geradas e seus resultados individuais.
+- Referências com 10 casos de calibração resolvidos independentemente.
+- Testes técnicos T01–T10 e laboratório interativo para testar expressões, equivalência de distratores e ambiguidade.
+- Exportação de relatório em Markdown, com opção de copiar e baixar.
+
+Diretrizes específicas para essa interface:
+1. Preserve a navegação, as abas, a hierarquia visual, os cartões, as tabelas, a tipografia, o estilo claro e os destaques de status já existentes. Não redesenhe a aplicação nem remova recursos funcionais.
+2. Preserve os nomes e funções das abas atuais, salvo correção pontual que seja indispensável.
+3. Mantenha a interface em português e responsiva. Confira especialmente tabelas largas e textos extensos em telas menores.
+4. Não transforme a tela de referências em banco de questões geradas: os 10 casos de referência são casos de calibração/teste e devem permanecer identificados separadamente das questões efetivamente geradas.
+5. Na tela de resumo, diferencie claramente quantidade de questões candidatas, aprovadas, reprovadas, substituídas e revalidadas. Não mostre 0 substituições como prova de que o mecanismo de substituição funciona; isso apenas significa que não houve reprovação naquele lote.
+6. Na distribuição por conceito e armadilha, não reutilize um código genérico como se identificasse conceitos distintos. Separe, quando aplicável, o código da família/categoria (por exemplo, ARI-02) do identificador exclusivo do conceito e do identificador exclusivo da armadilha. Cada linha deve ser rastreável ao seu conceito e à armadilha efetivamente avaliada.
+7. A contagem de “tipos de armadilha distintos” deve ser calculada por identificadores exclusivos, não pela quantidade de descrições ou rótulos. Explique se a contagem representa tipos, ocorrências ou questões.
+8. O título “Exportar Relatório Final (Itens 1 a 8)” só deve ser mantido se os oito itens forem claramente identificados no documento. Caso contrário, use um título inequívoco, como “Exportar relatório completo”. Não altere o conteúdo exportado para esconder seções ausentes.
+9. O relatório deve separar os fatos medidos automaticamente, as estimativas heurísticas e as verificações que ainda exigem revisão humana. A nota 100/100 não deve ser apresentada como prova absoluta de qualidade pedagógica ou psicométrica.
+10. Não declare o sistema “apto para lotes maiores” apenas porque um lote de 10 questões foi aprovado. A aptidão para escalar deve depender dos testes de estresse e de múltiplas sementes definidos neste prompt. Se os testes ainda não tiverem sido executados, use status como “lote atual aprovado; escalabilidade ainda não demonstrada”.
+
+OBSERVAÇÃO SOBRE O ESTADO ATUAL
+
+As capturas mostram um lote com 10/10 aprovadas, nota média/mínima 100/100, nenhuma questão reprovada ou substituída e 10/10 testes técnicos aprovados. Preserve esses resultados apenas como registro do lote exibido. Não os trate como resultados dos testes que serão executados após as alterações e não os reutilize para preencher relatórios futuros. Reexecute os testes no código atual e apresente os resultados novos, com suas sementes e configurações.
+
+IMPORTANTE: antes de editar, inspecione os arquivos, identifique como o aplicativo realmente funciona e localize os componentes responsáveis por geração, modelos, cálculo, validação, pontuação, testes, substituição de questões e exportação. Use os nomes e a organização já existentes no projeto sempre que possível. Não suponha que uma função exista apenas porque está descrita neste prompt.
+
+REGRAS DE IMPLEMENTAÇÃO
+
+1. Faça alterações incrementais no código existente.
+2. Não remova funcionalidades que já funcionam.
+3. Não altere a identidade visual sem necessidade. Melhore a clareza da interface mantendo o estilo atual.
+4. Não apresente uma validação como aprovada quando algum teste obrigatório não foi executado.
+5. Não use a própria resposta fornecida pelo gerador como única fonte para validar a resposta matemática.
+6. Não use apenas a etiqueta de dificuldade ou de armadilha declarada pelo gerador como prova de que a classificação está correta.
+7. Não crie questões ambíguas para simular dificuldade.
+8. Não gere questões repetidas apenas trocando números ou nomes.
+9. Não crie funções fictícias, resultados simulados ou indicadores de sucesso sem execução real.
+10. Ao final, execute os testes disponíveis, a verificação TypeScript e a compilação de produção. Corrija os erros introduzidos pelas alterações.
+
+PARTE 1 — FORTALECER A VALIDAÇÃO MATEMÁTICA
+
+Mantenha o motor matemático independente do gerador. O gerador pode fornecer o enunciado, os parâmetros, a representação matemática e a resposta esperada, mas o validador deve recalcular a resposta de forma independente.
+
+1.1. Aritmética exata
+
+- Preserve o uso de BigInt e de frações racionais exatas quando isso já estiver implementado.
+- Evite usar números de ponto flutuante para decidir igualdade entre frações, divisibilidade, resultados inteiros ou equivalência de alternativas.
+- Implemente ou aperfeiçoe operações exatas de soma, subtração, multiplicação, divisão, comparação, simplificação e normalização de frações.
+- Garanta que o denominador nunca seja zero e que a representação normalizada tenha denominador positivo e numerador/denominador reduzidos pelo máximo divisor comum.
+- Trate corretamente números negativos, sinais, parênteses e precedência das operações.
+- Se houver conversão para decimal apenas para exibição, mantenha a representação exata original para validar a resposta.
+
+1.2. Representação estruturada da questão
+
+Cada questão deve possuir uma estrutura interna verificável, independente do texto apresentado ao estudante. Adapte o formato ao projeto atual, mas procure registrar, no mínimo:
+
+- identificador único da questão;
+- identificador e versão do modelo matemático;
+- identificador exclusivo do conceito/subassunto e identificador exclusivo de cada armadilha; mantenha códigos de família (como ARI-02) em campo separado, sem usá-los como identificadores exclusivos de conceitos diferentes;
+- assunto e subassunto;
+- dificuldade matemática solicitada e dificuldade estimada;
+- dificuldade da armadilha solicitada e dificuldade estimada;
+- semente aleatória usada na geração;
+- parâmetros sorteados e suas restrições;
+- representação matemática ou sequência de operações;
+- domínio e restrições aplicáveis;
+- resposta correta calculada pelo motor;
+- alternativas, quando houver;
+- explicação da solução;
+- erro conceitual que cada distrator pretende representar;
+- etiquetas de armadilha;
+- resultado de cada etapa da validação.
+
+O texto do enunciado deve ser coerente com essa estrutura. Quando houver uma questão contextualizada, os valores, unidades, condições e relações descritos no texto devem corresponder aos parâmetros e às operações efetivamente resolvidas pelo motor.
+
+Se não for possível verificar automaticamente a coerência semântica de uma frase, registre essa limitação como uma verificação pendente. Não classifique como comprovadamente correta uma parte que não foi verificada.
+
+1.3. Restrições e casos especiais
+
+Verifique, conforme o tipo de questão:
+
+- divisões por zero;
+- denominadores nulos;
+- valores fora dos intervalos permitidos;
+- incompatibilidade entre unidade e operação;
+- parâmetros que produzam resultados não previstos pelo modelo;
+- restrições de números inteiros, naturais, positivos ou não negativos;
+- arredondamento e precisão, quando necessários;
+- condições que eliminem ou acrescentem soluções;
+- existência de resposta válida;
+- existência de uma única resposta correta, quando a questão exigir unicidade.
+
+Não descarte restrições apenas para conseguir aprovar uma questão. Rejeite a questão quando os parâmetros violarem as condições do modelo.
+
+PARTE 2 — VALIDAR ALTERNATIVAS E DISTRATORES
+
+Para questões de múltipla escolha:
+
+1. Recalcule a resposta correta independentemente.
+2. Compare matematicamente todas as alternativas, não apenas seus textos.
+3. Rejeite questões com duas alternativas equivalentes à resposta correta.
+4. Rejeite alternativas duplicadas ou equivalentes entre si, salvo quando o formato da questão justificar explicitamente essa situação.
+5. Verifique se existe exatamente uma alternativa correta quando esse for o formato exigido.
+6. Confirme que os distratores são plausíveis, mas efetivamente incorretos.
+7. Não aceite distratores aleatórios sem relação com erros matemáticos reconhecíveis.
+
+Cada distrator deve possuir uma explicação interna: qual erro provável o produz, qual etapa do raciocínio foi interpretada incorretamente e por que um estudante poderia cometer esse erro. Sempre que possível, gere o distrator executando uma rota de erro simulada, em vez de inventar um número sem justificativa.
+
+Exemplos de erros que podem originar distratores: erro de sinal, precedência de operações, soma incorreta de frações, aplicação indevida de porcentagem, cancelamento inválido, confusão entre média e média ponderada, troca de MMC por MDC e interpretação equivocada de resto da divisão.
+
+PARTE 3 — TORNAR A AVALIAÇÃO DAS ARMADILHAS CONFIÁVEL
+
+A dificuldade da armadilha deve ser independente da dificuldade matemática. Uma questão pode exigir matemática básica e conter uma armadilha sutil. Também pode exigir várias etapas matemáticas e não conter nenhuma armadilha.
+
+Não considere uma armadilha válida apenas porque o objeto da questão contém uma etiqueta ou uma descrição de erro.
+
+Para cada armadilha, registre:
+
+- categoria e código da armadilha;
+- conceito matemático envolvido;
+- interpretação correta;
+- interpretação equivocada esperada;
+- etapa do enunciado ou do raciocínio em que a armadilha aparece;
+- consequência concreta do erro;
+- distrator correspondente, quando houver;
+- justificativa de por que a armadilha é plausível;
+- nível de sutileza estimado de 0 a 5.
+
+A validação deve verificar se a armadilha realmente está presente no enunciado ou no procedimento. Se o erro esperado não puder ser reproduzido ou não tiver relação clara com a questão, marque a armadilha como não comprovada e reduza a avaliação ou rejeite a questão, conforme a gravidade.
+
+Use a escala independente:
+
+0 — Sem armadilha.
+1 — Armadilha explícita, facilmente percebida.
+2 — Armadilha simples, que exige atenção.
+3 — Armadilha intermediária, associada a um erro conceitual comum.
+4 — Armadilha difícil, sutil e plausível.
+5 — Armadilha muito sutil, que exige análise cuidadosa das condições ou do raciocínio.
+
+Não use ambiguidade, falta de informação ou redação defeituosa como substituto de uma armadilha legítima. Questões ambíguas devem ser rejeitadas.
+
+PARTE 4 — TORNAR A CLASSIFICAÇÃO DE DIFICULDADE MAIS REALISTA
+
+A dificuldade matemática deve ser calculada por uma rubrica transparente. Não basta copiar o valor solicitado para o campo de dificuldade estimada.
+
+Considere, conforme a questão:
+
+- quantidade de etapas necessárias;
+- quantidade e tipo de operações;
+- necessidade de combinar conceitos;
+- nível de abstração;
+- complexidade dos números e das frações;
+- quantidade de informações relevantes;
+- necessidade de interpretar condições;
+- possibilidade de resolver por mais de um caminho;
+- conhecimento prévio exigido;
+- risco de erros operacionais ou conceituais.
+
+Escala matemática de 1 a 5:
+
+1 — Elementar: reconhecimento ou aplicação direta de uma operação ou conceito.
+2 — Básica: poucas etapas, conceitos conhecidos e baixa complexidade operacional.
+3 — Intermediária: combinação de conceitos ou várias etapas, com necessidade de organizar o raciocínio.
+4 — Difícil: várias etapas, maior abstração ou combinação não imediata de conceitos.
+5 — Avançada: raciocínio sofisticado, abstração elevada ou domínio de conceitos avançados.
+
+Aplique essa escala apenas dentro do conteúdo que está sendo avaliado. Não classifique como avançada uma questão apenas porque os números são grandes.
+
+Registre tanto a dificuldade solicitada quanto a estimada. Se a estimativa divergir da solicitação, tente gerar outra questão ou sinalize a divergência. Não altere artificialmente a classificação para fazer a questão passar.
+
+A classificação automática é uma estimativa baseada em critérios definidos, não uma medida psicométrica comprovada. Exiba essa distinção na documentação ou no relatório.
+
+PARTE 5 — DETECTAR REPETIÇÕES E AUMENTAR A DIVERSIDADE
+
+O mecanismo de repetição não deve depender exclusivamente do identificador do modelo. Modelos diferentes podem produzir questões matematicamente quase idênticas.
+
+Implemente níveis de comparação:
+
+1. Repetição exata: mesmo enunciado ou mesmos dados e resposta.
+2. Repetição estrutural: mesma operação, mesma sequência de raciocínio e mesma armadilha, com simples troca de valores.
+3. Similaridade próxima: enunciados diferentes que exigem essencialmente o mesmo procedimento.
+
+Sempre que possível, gere uma assinatura canônica da estrutura matemática, normalizando os parâmetros numéricos e identificando a sequência de operações e conceitos utilizados.
+
+- Rejeite repetições exatas.
+- Limite repetições estruturais dentro do mesmo lote.
+- Marque casos de similaridade próxima para revisão ou use um critério explícito de diversidade.
+- Não declare que duas questões são semanticamente diferentes apenas porque têm textos diferentes.
+- Não declare equivalência sem uma comparação matemática ou estrutural justificável.
+
+Amplie gradualmente o conjunto de modelos de Aritmética. Organize-os por subassunto, operação, conceito e tipo de raciocínio. Inclua, entre outros, operações fundamentais, números inteiros, frações, decimais, porcentagem, razão e proporção, divisibilidade, MMC, MDC, potências, raízes, valor absoluto, médias e problemas contextualizados.
+
+A variação deve ocorrer na estrutura e no raciocínio, não apenas na substituição de números, nomes ou objetos.
+
+PARTE 6 — MELHORAR A GERAÇÃO E A SUBSTITUIÇÃO DE QUESTÕES
+
+O sistema deve conseguir gerar um lote com a quantidade solicitada sem depender de um conjunto muito pequeno de sementes ou de apenas dois modelos reserva.
+
+Implemente um fluxo de geração controlado:
+
+1. Selecionar um modelo compatível com assunto, subassunto, dificuldade e armadilha.
+2. Gerar parâmetros usando uma semente registrada.
+3. Aplicar todas as restrições do modelo.
+4. Construir a representação matemática estruturada.
+5. Calcular a resposta com o motor independente.
+6. Produzir enunciado, alternativas, distratores e resolução.
+7. Executar todas as validações.
+8. Verificar repetição e diversidade em relação ao lote atual.
+9. Aprovar ou rejeitar a questão com motivos registrados.
+10. Repetir o processo para preencher as vagas restantes.
+
+Inclua limite máximo configurável de tentativas para evitar loops infinitos. Quando o limite for atingido:
+
+- não apresente o lote como aprovado;
+- informe quantas questões foram solicitadas, geradas, aprovadas e rejeitadas;
+- informe os motivos mais frequentes das rejeições;
+- apresente somente as questões aprovadas como aprovadas;
+- permita tentar novamente com outra semente ou ampliar os modelos disponíveis.
+
+Não use uma questão reserva sem submetê-la ao mesmo processo completo de validação.
+
+Registre a semente para que um lote possa ser reproduzido durante depuração e testes. Uma nova semente deve permitir variação real, respeitando as restrições matemáticas.
+
+PARTE 7 — TESTES DE QUALIDADE E REGRESSÃO
+
+Mantenha os testes atuais que forem válidos e amplie sua cobertura. Separe testes unitários, testes de integração e testes de lote.
+
+Inclua, no mínimo, verificações para:
+
+- operações com inteiros positivos e negativos;
+- precedência de operações e uso de parênteses;
+- soma, subtração, multiplicação e divisão de frações;
+- frações equivalentes;
+- divisão por zero;
+- simplificação de frações;
+- porcentagens simples e sucessivas;
+- arredondamento e apresentação decimal;
+- MMC e MDC;
+- divisibilidade e restos;
+- valor absoluto;
+- médias;
+- parâmetros fora dos limites;
+- ausência de resposta válida;
+- alternativas duplicadas;
+- mais de uma alternativa correta;
+- distratores sem justificativa;
+- armadilha declarada que não aparece na questão;
+- dificuldade declarada incompatível com a rubrica;
+- questões repetidas com IDs diferentes;
+- falha de geração de várias questões no mesmo lote;
+- esgotamento do limite de tentativas;
+- reprodutibilidade usando a mesma semente.
+
+Inclua testes de propriedades matemáticas quando viável. Exemplos: a + b deve ser igual a b + a; a multiplicação de frações deve manter equivalência; simplificar uma fração não pode alterar seu valor; e a resposta calculada deve permanecer igual à forma racional normalizada.
+
+CRITÉRIO DE APROVAÇÃO:
+
+Uma questão com erro matemático crítico, resposta incorreta, domínio inválido, múltiplas respostas corretas quando deveria haver apenas uma, ou enunciado inconsistente deve ser reprovada independentemente da pontuação total.
+
+Use pontuação complementar para clareza, qualidade dos distratores, coerência da armadilha, dificuldade e diversidade. Mostre os critérios e a justificativa da nota. Uma nota alta não pode compensar uma falha matemática crítica.
+
+Teste o modo normal de 10 questões e também um lote de estresse de 50 questões de Aritmética, com diversidade de subassuntos, estruturas e níveis. Não declare que 50 questões foram aprovadas se o sistema não conseguir gerar e validar as 50. Nesse caso, apresente o resultado real e os motivos das falhas.
+
+Além desses dois testes, avalie a estabilidade entre sementes distintas:
+- Execute pelo menos 10 lotes independentes de 10 questões, cada um com uma semente diferente e registrada.
+- Compare a diversidade entre lotes e procure questões repetidas entre sementes, não apenas dentro de cada lote.
+- Registre taxa de aprovação, taxa de substituição, número de tentativas, motivos de rejeição e subassuntos efetivamente cobertos em cada lote.
+- Se o ambiente ou o tempo de execução impedir essa bateria, informe exatamente quantas sementes foram testadas e não declare robustez entre sementes.
+- A mesma semente e a mesma versão dos modelos devem reproduzir o mesmo lote, salvo se o sistema documentar explicitamente alguma fonte externa não determinística.
+
+A aprovação de um único lote não comprova a qualidade de todos os modelos, de todas as sementes ou de qualquer tamanho de lote. A conclusão sobre escalabilidade deve ser proporcional às evidências executadas.
+
+PARTE 8 — RELATÓRIO DE AUDITORIA MAIS INFORMATIVO
+
+Melhore o relatório para apresentar:
+
+- quantidade solicitada;
+- quantidade gerada;
+- quantidade aprovada;
+- quantidade reprovada;
+- percentual de aprovação;
+- distribuição por subassunto;
+- distribuição por dificuldade matemática;
+- distribuição por dificuldade de armadilha;
+- quantidade de repetições exatas e estruturais;
+- erros matemáticos críticos;
+- problemas de enunciado;
+- problemas de alternativas e distratores;
+- armadilhas não comprovadas;
+- divergências de dificuldade;
+- tentativas de geração;
+- semente do lote;
+- duração do processo, se efetivamente medida.
+
+Para cada questão reprovada, apresente o motivo específico, e não apenas uma mensagem genérica. Diferencie erro matemático, violação de restrição, problema de texto, repetição, armadilha inválida e dificuldade incompatível.
+
+Deixe claro quais verificações foram automatizadas e quais dependeram de análise textual ou revisão humana. Não use expressões como "100% garantido" ou "matematicamente perfeito".
+
+PARTE 9 — INTERFACE E EXPERIÊNCIA DE USO
+
+Preserve a interface atual e melhore apenas o necessário para deixar os resultados claros.
+
+- Diferencie visualmente questões aprovadas, reprovadas e pendentes.
+- Permita abrir uma questão e visualizar enunciado, parâmetros, cálculo independente, resposta, alternativas, resolução, armadilha e resultado de cada validação.
+- Mostre motivos de rejeição de forma legível.
+- Identifique claramente a diferença entre dificuldade solicitada e estimada.
+- Identifique claramente a diferença entre armadilha solicitada e validada.
+- Mostre o progresso real da geração do lote.
+- Desabilite ações incompatíveis enquanto uma geração estiver em andamento, sem bloquear a navegação desnecessariamente.
+- Garanta que os botões de gerar, validar, repetir, exportar e limpar executem suas funções reais.
+- Preserve a responsividade em telas menores.
+- Não exiba indicadores falsos de carregamento, aprovação ou conclusão.
+
+PARTE 10 — EXPORTAÇÃO E REPRODUTIBILIDADE
+
+Mantenha os formatos de exportação existentes e, se necessário, aperfeiçoe-os. O arquivo exportado deve incluir dados suficientes para reproduzir e auditar o lote:
+
+- configuração usada;
+- semente;
+- modelos e versões;
+- parâmetros;
+- estrutura matemática;
+- respostas calculadas;
+- alternativas e distratores;
+- etiquetas de armadilha;
+- dificuldade solicitada e estimada;
+- resultados das validações;
+- motivos de rejeição.
+
+Se houver exportação JSON, valide se o arquivo exportado pode ser importado novamente sem perda de dados. Se houver exportação Markdown, mantenha uma apresentação legível para revisão humana.
+
+Não exponha chaves de API, tokens ou segredos em arquivos exportados, no código do cliente ou nos logs.
+
+PARTE 11 — PREPARAR A ARQUITETURA PARA EXPANSÃO FUTURA
+
+Organize os modelos, validadores e classificadores para que novos assuntos possam ser adicionados sem reescrever o núcleo do sistema.
+
+A arquitetura deverá permitir futuramente:
+
+- Álgebra: expressões, simplificação, distributividade, produtos notáveis e fatoração.
+- Equações: equações lineares, quadráticas, sistemas, inequações e problemas contextualizados.
+- Funções: domínio, imagem, avaliação, composição, gráficos, raízes e transformações.
+
+Não implemente essas áreas nesta etapa, a menos que já existam parcialmente no projeto e seja seguro preservá-las. Priorize concluir e testar Aritmética com qualidade.
+
+Se o projeto usar Gemini ou outro serviço de IA para gerar enunciados, mantenha a geração separada da validação. A IA pode ajudar a criar questões e explicações, mas o motor matemático independente continua responsável por conferir os resultados sempre que o tipo de questão permitir. Não coloque chaves privadas no navegador. Utilize o mecanismo seguro de configuração de segredos já disponível no ambiente.
+
+PARTE 12 — ENTREGA E VERIFICAÇÃO FINAL
+
+Ao concluir, faça uma revisão real do código alterado e informe:
+
+1. Quais arquivos foram modificados e por quê.
+2. Quais problemas foram corrigidos.
+3. Quais melhorias foram implementadas apenas parcialmente.
+4. Quais testes foram executados.
+5. Resultado dos testes unitários e de integração.
+6. Resultado da verificação TypeScript/lint.
+7. Resultado da compilação de produção.
+8. Resultado do lote de 10 questões.
+9. Resultado do lote de estresse de 50 questões.
+10. Limitações que continuam existindo.
+
+Não invente resultados de testes. Se um comando não puder ser executado no ambiente, informe claramente que não foi executado.
+
+CRITÉRIOS PARA CONSIDERAR ESTA ETAPA CONCLUÍDA
+
+- O motor matemático independente continua funcionando.
+- As respostas são verificadas por cálculo independente.
+- As alternativas são comparadas matematicamente.
+- As armadilhas possuem justificativa verificável, e não apenas etiquetas.
+- A dificuldade é estimada por critérios explícitos, sem copiar automaticamente o valor solicitado.
+- Questões repetidas estruturalmente são detectadas ou sinalizadas.
+- O sistema tenta substituir questões reprovadas sem entrar em loop infinito.
+- O lote nunca é declarado aprovado quando não atingiu a quantidade e os critérios exigidos.
+- Os relatórios mostram os motivos reais de aprovação e reprovação.
+- Os testes existentes continuam funcionando e novos testes cobrem as falhas identificadas.
+- A aplicação compila sem erros introduzidos pelas mudanças.
+- A interface e os recursos já funcionais foram preservados.
+
+COMECE AGORA: inspecione o projeto atual, identifique os pontos de implementação correspondentes a estas exigências e execute as melhorias em etapas pequenas. Não responda apenas com um plano ou uma lista de sugestões: faça as alterações no código, teste-as e apresente o relatório final com resultados verificáveis.

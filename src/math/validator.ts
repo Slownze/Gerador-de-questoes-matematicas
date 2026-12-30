@@ -1,28 +1,41 @@
+import { evaluateMathDifficultyRubric } from './difficulty';
 import {
   MathDomainError,
   Rational,
   createSeededRng,
   euclideanMod,
   evaluateExactExpression,
+  exactIntSqrt,
   gcd,
   lcm,
   parseOptionValue,
 } from './exactMath';
 import {
-  RESERVE_TEMPLATES,
+  ALL_ARITHMETIC_TEMPLATES,
   buildQuestionFromTemplate,
-  generateCandidateBatch,
+  injectDefectiveFault,
 } from './generator';
 import {
+  analyzeBatchSimilarity,
+  buildExactInstanceKey,
+  checkCandidateAgainstPool,
+} from './similarity';
+import { validateConceptualTrap } from './trapValidator';
+import {
   BatchAuditReport,
-  ConceptCode,
+  BatchConfig,
+  FamilyCode,
   MathQuestion,
+  MultiSeedBatchRow,
+  MultiSeedStabilityReport,
   ProblemSpec,
   QuestionAuditResult,
+  RejectionCategory,
   ReplacementRecord,
   RubricBreakdown,
   TemplateId,
   ValidationIssue,
+  ValidationStepResult,
 } from './types';
 
 export interface IndependentSolution {
@@ -33,18 +46,29 @@ export interface IndependentSolution {
   parameterIssues: ValidationIssue[];
 }
 
+function nowMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
+
 /**
- * Solves any ProblemSpec completely independently of the generator's answer string,
- * using BigInt exact rational arithmetic and strict domain guards.
+ * Solves any ProblemSpec completely independently of the generator's declared answer,
+ * using exact BigInt Rational math and strict domain guards.
  */
 export function independentSolve(spec: ProblemSpec): IndependentSolution {
   const parameterIssues: ValidationIssue[] = [];
 
   switch (spec.kind) {
     case 'pct_chain': {
-      if (spec.pct1 <= 0 || spec.pct2 <= 0 || spec.pct2 >= 100 || spec.pct3 <= 0 || spec.pct3 >= 100) {
+      if (
+        spec.pct1 <= 0 ||
+        spec.pct2 <= 0 ||
+        spec.pct2 >= 100 ||
+        spec.pct3 <= 0 ||
+        spec.pct3 >= 100
+      ) {
         parameterIssues.push({
           code: 'PARAMETRO_INVALIDO',
+          category: 'VIOLACAO_RESTRICAO',
           severity: 'critical',
           criterion: 'B',
           message: 'Percentuais fora do intervalo válido (reduções devem estar entre 0% e 100%).',
@@ -66,15 +90,57 @@ export function independentSolve(spec: ProblemSpec): IndependentSolution {
       };
     }
 
+    case 'pct_reverse_recovery': {
+      if (spec.initialPrice <= 0 || spec.discountPct <= 0 || spec.discountPct >= 100) {
+        parameterIssues.push({
+          code: 'PARAMETRO_INVALIDO',
+          category: 'VIOLACAO_RESTRICAO',
+          severity: 'critical',
+          criterion: 'B',
+          message: 'Preço inicial deve ser positivo e desconto deve estar estritamente entre 0% e 100%.',
+        });
+      }
+      const denom = 100 - spec.discountPct;
+      if (denom === 0) {
+        throw new MathDomainError('DIVISAO_POR_ZERO', 'Desconto de 100% anula a base de recomposição.');
+      }
+      const recoveryRatio = new Rational(spec.discountPct, denom);
+      const recoveryPct = recoveryRatio.mul(new Rational(100));
+      if (!recoveryPct.isTerminatingDecimal()) {
+        parameterIssues.push({
+          code: 'ARREDONDAMENTO_NAO_DECLARADO',
+          category: 'VIOLACAO_RESTRICAO',
+          severity: 'critical',
+          criterion: 'B',
+          message: `Taxa de recomposição (${recoveryPct.toFractionString()}%) é dízima periódica sem arredondamento declarado.`,
+        });
+      }
+      const formatted = `${recoveryPct.toDecimalPT(2, true)}%`;
+      return {
+        formattedAnswer: formatted,
+        canonicalRational: recoveryRatio,
+        unit: 'ratio',
+        trace: `Base descontada = ${spec.initialPrice}·(${denom}/100) → Recomposição = ${spec.discountPct}/${denom} = ${formatted}`,
+        parameterIssues,
+      };
+    }
+
     case 'frac_remainder_total': {
       if (spec.den1 === 0 || spec.den2 === 0) {
         throw new MathDomainError('DIVISAO_POR_ZERO', 'Denominador nulo na fração de entrada.');
       }
       const f1 = new Rational(spec.num1, spec.den1);
       const f2 = new Rational(spec.num2, spec.den2);
-      if (f1.num <= 0n || f1.num >= f1.den || f2.num <= 0n || f2.num >= f2.den || spec.remainingUnits <= 0) {
+      if (
+        f1.num <= 0n ||
+        f1.num >= f1.den ||
+        f2.num <= 0n ||
+        f2.num >= f2.den ||
+        spec.remainingUnits <= 0
+      ) {
         parameterIssues.push({
           code: 'PARAMETRO_INVALIDO',
+          category: 'VIOLACAO_RESTRICAO',
           severity: 'critical',
           criterion: 'B',
           message: 'Frações devem estar estritamente entre 0 e 1, e quantidade restante deve ser positiva.',
@@ -85,6 +151,7 @@ export function independentSolve(spec: ProblemSpec): IndependentSolution {
       if (!total.isInteger()) {
         parameterIssues.push({
           code: 'PARAMETRO_INVALIDO',
+          category: 'VIOLACAO_RESTRICAO',
           severity: 'critical',
           criterion: 'B',
           message: `Quantidade total obtida (${total.toFractionString()}) não é inteira para contagem de ${spec.unitLabel}.`,
@@ -102,15 +169,63 @@ export function independentSolve(spec: ProblemSpec): IndependentSolution {
 
     case 'expr_ast': {
       const val = evaluateExactExpression(spec.expression);
-      const formatted =
-        spec.expectedFormat === 'integer' && val.isInteger()
-          ? val.toFractionString()
-          : val.toFractionString();
+      const formatted = val.toFractionString();
       return {
         formattedAnswer: spec.unitLabel ? `${formatted} ${spec.unitLabel}` : formatted,
         canonicalRational: val,
         unit: (spec.unitLabel ?? 'ratio').toLowerCase(),
         trace: `Avaliador AST independente("${spec.expression}") = ${val.toFractionString()}`,
+        parameterIssues,
+      };
+    }
+
+    case 'radical_pythagorean_expr': {
+      const r1Sq = BigInt(spec.a) * BigInt(spec.a) + BigInt(spec.b) * BigInt(spec.b);
+      const r2Sq = BigInt(spec.c) * BigInt(spec.c) - BigInt(spec.d) * BigInt(spec.d);
+      if (r2Sq < 0n) {
+        throw new MathDomainError('PARAMETRO_INVALIDO', 'Radicando negativo em raiz quadrada real.');
+      }
+      const h1 = exactIntSqrt(r1Sq);
+      const h2 = exactIntSqrt(r2Sq);
+      if (h1 === null || h2 === null) {
+        parameterIssues.push({
+          code: 'PARAMETRO_INVALIDO',
+          category: 'VIOLACAO_RESTRICAO',
+          severity: 'critical',
+          criterion: 'B',
+          message: 'Radicandos devem ser quadrados perfeitos para raiz inteira exata.',
+        });
+      }
+      const ans = new Rational((h1 ?? 0n) - (h2 ?? 0n));
+      return {
+        formattedAnswer: ans.toFractionString(),
+        canonicalRational: ans,
+        unit: 'ratio',
+        trace: `exactIntSqrt(${r1Sq}) − exactIntSqrt(${r2Sq}) = ${h1 ?? '?'} − ${h2 ?? '?'} = ${ans.toFractionString()}`,
+        parameterIssues,
+      };
+    }
+
+    case 'signed_temp_delta': {
+      if (spec.hours <= 0) {
+        throw new MathDomainError('DIVISAO_POR_ZERO', 'Intervalo de tempo deve ser estritamente positivo.');
+      }
+      if (spec.startTemp >= 0 || spec.endTemp <= 0) {
+        parameterIssues.push({
+          code: 'PARAMETRO_INVALIDO',
+          category: 'VIOLACAO_RESTRICAO',
+          severity: 'critical',
+          criterion: 'B',
+          message: 'Temperatura inicial deve ser negativa e final positiva para o modelo de travessia do zero.',
+        });
+      }
+      const rate = new Rational(spec.endTemp - spec.startTemp, spec.hours);
+      const formatted = `${rate.toDecimalPT(2, true)} °C/h`;
+      return {
+        formattedAnswer: formatted,
+        canonicalRational: rate,
+        unit: '°c/h',
+        trace: `ΔT = ${spec.endTemp} − (${spec.startTemp}) = ${spec.endTemp - spec.startTemp} °C → taxa = ${rate.toFractionString()} (${formatted})`,
         parameterIssues,
       };
     }
@@ -128,7 +243,23 @@ export function independentSolve(spec: ProblemSpec): IndependentSolution {
         formattedAnswer: formatted,
         canonicalRational: mean,
         unit: 'ratio',
-        trace: `Soma = ${spec.n1}·(${m1.toFractionString()}) + ${spec.n2}·(${m2.toFractionString()}) = ${sum.toFractionString()} → Média = ${sum.toFractionString()} ÷ ${spec.n1 + spec.n2} = ${mean.toFractionString()} (${formatted})`,
+        trace: `Soma = ${spec.n1}·(${m1.toFractionString()}) + ${spec.n2}·(${m2.toFractionString()}) = ${sum.toFractionString()} → Média = ${mean.toFractionString()} (${formatted})`,
+        parameterIssues,
+      };
+    }
+
+    case 'mean_removal': {
+      if (spec.countInitial <= 1) {
+        throw new MathDomainError('DIVISAO_POR_ZERO', 'Conjunto inicial precisa ter ao menos 2 elementos para remoção.');
+      }
+      const remSum = new Rational(spec.countInitial * spec.meanInitial - spec.removedValue);
+      const mean = remSum.div(new Rational(spec.countInitial - 1));
+      const formatted = mean.toDecimalPT(2, true);
+      return {
+        formattedAnswer: formatted,
+        canonicalRational: mean,
+        unit: 'ratio',
+        trace: `(${spec.countInitial}·${spec.meanInitial} − ${spec.removedValue}) ÷ ${spec.countInitial - 1} = ${mean.toFractionString()} (${formatted})`,
         parameterIssues,
       };
     }
@@ -137,6 +268,7 @@ export function independentSolve(spec: ProblemSpec): IndependentSolution {
       if (spec.d1 <= 0 || spec.d2 <= 0 || spec.rem < 0 || spec.rem >= Math.min(spec.d1, spec.d2)) {
         parameterIssues.push({
           code: 'PARAMETRO_INVALIDO',
+          category: 'VIOLACAO_RESTRICAO',
           severity: 'critical',
           criterion: 'B',
           message: 'Divisores devem ser positivos e o resto comum deve ser estritamente menor que ambos.',
@@ -153,6 +285,7 @@ export function independentSolve(spec: ProblemSpec): IndependentSolution {
       if (solutions.length !== 1) {
         parameterIssues.push({
           code: 'SOLUCAO_NAO_UNICA',
+          category: 'VIOLACAO_RESTRICAO',
           severity: 'critical',
           criterion: 'B',
           message: `O intervalo (${spec.minBound}, ${spec.maxBound}) admite ${solutions.length} soluções (${solutions.join(', ')}); deve admitir exatamente 1.`,
@@ -192,7 +325,7 @@ export function independentSolve(spec: ProblemSpec): IndependentSolution {
       }
       const num = new Rational(spec.aNum, spec.aDen).sub(new Rational(spec.bNum, spec.bDen));
       const den = new Rational(spec.cNum, spec.cDen).sub(new Rational(spec.dNum, spec.dDen));
-      if (den.num === 0n) {
+      if (den.isZero()) {
         throw new MathDomainError('DIVISAO_POR_ZERO', 'O divisor da fração composta resultou em zero.');
       }
       const res = num.div(den);
@@ -226,6 +359,7 @@ export function independentSolve(spec: ProblemSpec): IndependentSolution {
       if (spec.divisor <= 1 || spec.rem < 0 || spec.rem >= spec.divisor) {
         parameterIssues.push({
           code: 'PARAMETRO_INVALIDO',
+          category: 'VIOLACAO_RESTRICAO',
           severity: 'critical',
           criterion: 'B',
           message: 'Divisor modular deve ser > 1 e resto inicial deve satisfazer 0 ≤ r < d.',
@@ -234,6 +368,7 @@ export function independentSolve(spec: ProblemSpec): IndependentSolution {
       if (spec.coef * spec.minN + spec.offset < 0) {
         parameterIssues.push({
           code: 'PARAMETRO_INVALIDO',
+          category: 'VIOLACAO_RESTRICAO',
           severity: 'critical',
           criterion: 'B',
           message: 'O valor mínimo de n não garante dividendo positivo, criando ambiguidade entre resto euclidiano e truncado.',
@@ -246,6 +381,31 @@ export function independentSolve(spec: ProblemSpec): IndependentSolution {
         canonicalRational: new Rational(r),
         unit: 'ratio',
         trace: `${spec.coef}·${spec.rem} + (${spec.offset}) = ${spec.coef * spec.rem + spec.offset} ≡ ${r} (mod ${spec.divisor})`,
+        parameterIssues,
+      };
+    }
+
+    case 'divisibility_min_addition': {
+      if (spec.div1 <= 1 || spec.div2 <= 1 || spec.baseNumber <= 0) {
+        throw new MathDomainError('PARAMETRO_INVALIDO', 'Divisores devem ser > 1 e número base positivo.');
+      }
+      const m = lcm(spec.div1, spec.div2);
+      const r = euclideanMod(spec.baseNumber, m);
+      if (r === 0) {
+        parameterIssues.push({
+          code: 'PARAMETRO_INVALIDO',
+          category: 'VIOLACAO_RESTRICAO',
+          severity: 'critical',
+          criterion: 'B',
+          message: 'O número base já é divisível pelo MMC, violando a condição de resto positivo.',
+        });
+      }
+      const ans = r === 0 ? m : m - r;
+      return {
+        formattedAnswer: `${ans}`,
+        canonicalRational: new Rational(ans),
+        unit: 'ratio',
+        trace: `MMC(${spec.div1}, ${spec.div2}) = ${m}; ${spec.baseNumber} mod ${m} = ${r} → complemento = ${ans}`,
         parameterIssues,
       };
     }
@@ -267,6 +427,7 @@ export function independentSolve(spec: ProblemSpec): IndependentSolution {
       if (added.num <= 0n) {
         parameterIssues.push({
           code: 'PARAMETRO_INVALIDO',
+          category: 'VIOLACAO_RESTRICAO',
           severity: 'critical',
           criterion: 'B',
           message: 'A nova razão exigiria remoção em vez de adição de água.',
@@ -282,6 +443,35 @@ export function independentSolve(spec: ProblemSpec): IndependentSolution {
       };
     }
 
+    case 'inverse_prop_work': {
+      if (
+        spec.initialWorkers <= 0 ||
+        spec.plannedDays <= 0 ||
+        spec.daysWorkedBeforeChange <= 0 ||
+        spec.daysWorkedBeforeChange >= spec.plannedDays ||
+        spec.workersAdded <= 0
+      ) {
+        parameterIssues.push({
+          code: 'PARAMETRO_INVALIDO',
+          category: 'VIOLACAO_RESTRICAO',
+          severity: 'critical',
+          criterion: 'B',
+          message: 'Parâmetros de equipe ou prazo violam 0 < dias_iniciais < prazo_planejado e máquinas > 0.',
+        });
+      }
+      const remWork = new Rational(spec.initialWorkers * (spec.plannedDays - spec.daysWorkedBeforeChange));
+      const newTeam = new Rational(spec.initialWorkers + spec.workersAdded);
+      const totalDays = new Rational(spec.daysWorkedBeforeChange).add(remWork.div(newTeam));
+      const formatted = `${totalDays.toDecimalPT(2, true)} dias`;
+      return {
+        formattedAnswer: formatted,
+        canonicalRational: totalDays,
+        unit: 'dias',
+        trace: `Trabalho restante = ${remWork.toFractionString()} máquinas-dia ÷ ${newTeam.toFractionString()} máquinas + ${spec.daysWorkedBeforeChange} dias = ${formatted}`,
+        parameterIssues,
+      };
+    }
+
     case 'decimal_unit_rounding': {
       if (spec.baseQty <= 0 || spec.basePriceDen === 0 || spec.targetQty <= 0 || spec.decimalPlaces < 0) {
         throw new MathDomainError('DIVISAO_POR_ZERO', 'Parâmetros inválidos no cálculo decimal.');
@@ -292,6 +482,7 @@ export function independentSolve(spec: ProblemSpec): IndependentSolution {
       if (!exact.isTerminatingDecimal() && !spec.roundingDeclared) {
         parameterIssues.push({
           code: 'ARREDONDAMENTO_NAO_DECLARADO',
+          category: 'VIOLACAO_RESTRICAO',
           severity: 'critical',
           criterion: 'B',
           message: 'O resultado é dízima periódica, mas a precisão/regra de arredondamento não foi declarada no enunciado.',
@@ -313,7 +504,11 @@ export function independentSolve(spec: ProblemSpec): IndependentSolution {
 /**
  * Deterministic linguistic ambiguity & leakage detector (Criterion C & F, T07).
  */
-export function detectStatementAmbiguity(statement: string, hint: string, correctAnswer: string): ValidationIssue[] {
+export function detectStatementAmbiguity(
+  statement: string,
+  hint: string,
+  correctAnswer: string
+): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const lower = statement.toLowerCase();
 
@@ -344,6 +539,7 @@ export function detectStatementAmbiguity(statement: string, hint: string, correc
       }
       issues.push({
         code: 'AMBIGUIDADE_ENUNCIADO',
+        category: 'PROBLEMA_TEXTO',
         severity: 'critical',
         criterion: 'C',
         message: pat.reason,
@@ -351,21 +547,21 @@ export function detectStatementAmbiguity(statement: string, hint: string, correc
     }
   }
 
-  // Guideline 8: Do not reveal the answer in statement or initial hint
   const normalizedAns = correctAnswer.trim().toLowerCase();
   if (normalizedAns.length >= 4 && hint.toLowerCase().includes(normalizedAns)) {
     issues.push({
       code: 'VAZAMENTO_RESPOSTA_DICA',
+      category: 'PROBLEMA_TEXTO',
       severity: 'warning',
       criterion: 'F',
       message: 'A dica inicial contém diretamente o texto da resposta correta.',
     });
   }
 
-  // Check if rounding mentioned in statement when word "dízima" or non-integer decimal without rule
   if (lower.includes('arredonde') && !/casas decimais|centavos|inteiro/i.test(lower)) {
     issues.push({
       code: 'PRECISAO_AUSENTE',
+      category: 'VIOLACAO_RESTRICAO',
       severity: 'critical',
       criterion: 'B',
       message: 'O enunciado solicita arredondamento sem declarar a precisão exigida.',
@@ -375,22 +571,42 @@ export function detectStatementAmbiguity(statement: string, hint: string, correc
   return issues;
 }
 
+export interface ValidateQuestionOptions {
+  strictDifficultyMatch?: boolean;
+  strictTrapProof?: boolean;
+}
+
 /**
- * Validates a single question across criteria A, B, C, D, F and computes the exact 0–100 rubric score.
+ * Validates a single question independently across all stages:
+ *  A. Independent math calculation & exact Rational match
+ *  B. Domain & parameter constraints
+ *  C. Alternatives & simulated error-route distractors (zero equivalent options)
+ *  D. Independent conceptual trap proof (reproduces error route & checks distractor presence)
+ *  E. Transparent 7-factor heuristic difficulty rubric (never copies requestedDifficulty)
+ *  F. Statement clarity & deterministic ambiguity linter
  */
-export function validateSingleQuestion(question: MathQuestion): QuestionAuditResult {
+export function validateSingleQuestion(
+  question: MathQuestion,
+  opts: ValidateQuestionOptions = {}
+): QuestionAuditResult {
+  const strictDifficulty = opts.strictDifficultyMatch ?? false;
+  const strictTrap = opts.strictTrapProof ?? true;
+
   const issues: ValidationIssue[] = [];
+  const validationSteps: ValidationStepResult[] = [];
   let independentAnswer = 'ERRO';
+  let independentExactRational = 'N/A';
   let independentTrace = '';
   let independentSol: IndependentSolution | null = null;
 
-  // Criterion A (30 pts) & B (15 pts)
   let mathScore = 30;
   let paramScore = 15;
 
+  // Stage A & B: Independent solver + Domain/Parameter validation
   try {
     independentSol = independentSolve(question.spec);
     independentAnswer = independentSol.formattedAnswer;
+    independentExactRational = independentSol.canonicalRational.toFractionString();
     independentTrace = independentSol.trace;
     if (independentSol.parameterIssues.length > 0) {
       issues.push(...independentSol.parameterIssues);
@@ -401,6 +617,7 @@ export function validateSingleQuestion(question: MathQuestion): QuestionAuditRes
     const code = err instanceof MathDomainError ? err.code : 'ERRO_MATEMATICO';
     issues.push({
       code,
+      category: code === 'DIVISAO_POR_ZERO' || code === 'PARAMETRO_INVALIDO' ? 'VIOLACAO_RESTRICAO' : 'ERRO_MATEMATICO',
       severity: 'critical',
       criterion: code === 'DIVISAO_POR_ZERO' || code === 'PARAMETRO_INVALIDO' ? 'B' : 'A',
       message: msg,
@@ -410,7 +627,6 @@ export function validateSingleQuestion(question: MathQuestion): QuestionAuditRes
     independentTrace = `Falha na resolução independente: ${msg}`;
   }
 
-  // Verify declared correctAnswer matches independent solver
   if (independentSol) {
     const parsedDeclared = parseOptionValue(question.correctAnswer);
     const matchesDeclared =
@@ -422,13 +638,13 @@ export function validateSingleQuestion(question: MathQuestion): QuestionAuditRes
       mathScore = 0;
       issues.push({
         code: 'RESPOSTA_INCORRETA',
+        category: 'ERRO_MATEMATICO',
         severity: 'critical',
         criterion: 'A',
-        message: `Resposta informada pelo gerador ("${question.correctAnswer}") diverge da resolução independente ("${independentSol.formattedAnswer}").`,
+        message: `Resposta declarada ("${question.correctAnswer}") diverge do motor independente ("${independentSol.formattedAnswer}").`,
       });
     }
 
-    // Verify options match independent solver uniquely
     const matchingOptions = question.options.filter((opt) => {
       const parsed = parseOptionValue(opt.text);
       return (
@@ -440,92 +656,73 @@ export function validateSingleQuestion(question: MathQuestion): QuestionAuditRes
 
     const flaggedCorrect = question.options.filter((o) => o.isCorrect);
     if (!question.isMultiSelect) {
-      if (matchingOptions.length !== 1) {
+      if (matchingOptions.length === 0) {
         mathScore = 0;
         issues.push({
-          code: 'UNICIDADE_RESPOSTA_VIOLADA',
+          code: 'RESPOSTA_AUSENTE_NAS_OPCOES',
+          category: 'ERRO_MATEMATICO',
           severity: 'critical',
           criterion: 'A',
-          message: `Encontradas ${matchingOptions.length} alternativas matematicamente iguais à resposta exata "${independentSol.formattedAnswer}" (esperado: exatamente 1).`,
+          message: `Nenhuma alternativa corresponde matematicamente à resposta exata "${independentSol.formattedAnswer}".`,
+        });
+      } else if (matchingOptions.length > 1) {
+        mathScore = 0;
+        issues.push({
+          code: 'MULTIPLAS_RESPOSTAS_CORRETAS',
+          category: 'ERRO_MATEMATICO',
+          severity: 'critical',
+          criterion: 'A',
+          message: `Encontradas ${matchingOptions.length} alternativas equivalentes à resposta correta "${independentSol.formattedAnswer}" (exigido: exatamente 1).`,
         });
       } else if (flaggedCorrect.length !== 1 || flaggedCorrect[0].letter !== matchingOptions[0].letter) {
         mathScore = 0;
         issues.push({
           code: 'GABARITO_DESALINHADO',
+          category: 'ERRO_MATEMATICO',
           severity: 'critical',
           criterion: 'A',
-          message: `A alternativa marcada como gabarito não coincide com a única alternativa matematicamente correta (${matchingOptions[0].letter}).`,
+          message: `O gabarito marcado não coincide com a única alternativa matematicamente correta (${matchingOptions[0].letter}).`,
         });
       }
     }
   }
 
-  // Criterion C: Trap Quality & Linguistic Ambiguity (20 pts)
-  let trapScore = 20;
-  const ambiguityIssues = detectStatementAmbiguity(
-    question.statement,
-    question.hint,
-    question.correctAnswer
-  );
-  issues.push(...ambiguityIssues);
-  if (ambiguityIssues.some((i) => i.severity === 'critical')) {
-    trapScore = 0;
-  }
-  if (!question.conceptCode || question.intendedTrap.trim().length < 15 || question.probableError.trim().length < 10) {
-    trapScore = Math.max(0, trapScore - 10);
-    issues.push({
-      code: 'ARMADILHA_INCOMPLETA',
-      severity: 'warning',
-      criterion: 'C',
-      message: 'Descrição da armadilha conceitual ou do erro provável está insuficiente.',
-    });
-  }
+  validationSteps.push({
+    stage: 'A_INDEPENDENT_MATH',
+    label: 'Cálculo matemático independente',
+    status: mathScore === 30 ? 'passed' : 'failed',
+    detail:
+      mathScore === 30
+        ? `Confirmado: ${independentAnswer} (racional canônico ${independentExactRational}).`
+        : issues
+            .filter((i) => i.criterion === 'A' && i.category === 'ERRO_MATEMATICO')
+            .map((i) => i.message)
+            .join(' | ') || 'Erro matemático crítico.',
+    automated: true,
+  });
 
-  // Criterion D: Difficulty Fit (15 pts)
-  let difficultyScore = 15;
-  if (question.mathDifficulty !== 3 || question.trapDifficulty !== 4) {
-    difficultyScore = 5;
-    issues.push({
-      code: 'DIFICULDADE_DESALINHADA',
-      severity: 'warning',
-      criterion: 'D',
-      message: `Classificação fora do alvo solicitado (recebido Mat ${question.mathDifficulty}/5 e Armadilha ${question.trapDifficulty}/5; alvo: 3/5 e 4/5).`,
-    });
-  }
-  if (
-    question.mathDifficultyJustification.trim().length < 15 ||
-    question.trapDifficultyJustification.trim().length < 15
-  ) {
-    difficultyScore = Math.max(0, difficultyScore - 5);
-    issues.push({
-      code: 'JUSTIFICATIVA_DIFICULDADE_AUSENTE',
-      severity: 'warning',
-      criterion: 'D',
-      message: 'Justificativas separadas de dificuldade matemática e dificuldade de armadilha são obrigatórias.',
-    });
-  }
+  validationSteps.push({
+    stage: 'B_DOMAIN_PARAMS',
+    label: 'Domínio, parâmetros e unicidade',
+    status: paramScore === 15 ? 'passed' : 'failed',
+    detail:
+      paramScore === 15
+        ? `Restrições atendidas (${question.parameterConstraints.join('; ')}).`
+        : issues
+            .filter((i) => i.category === 'VIOLACAO_RESTRICAO')
+            .map((i) => i.message)
+            .join(' | '),
+    automated: true,
+  });
 
-  // Criterion F: Statement Clarity (10 pts)
-  let clarityScore = 10;
-  if (question.statement.trim().length < 25 || question.stepByStep.length < 2) {
-    clarityScore = Math.max(0, clarityScore - 5);
-    issues.push({
-      code: 'CLAREZA_INSUFICIENTE',
-      severity: 'warning',
-      criterion: 'F',
-      message: 'Enunciado ou resolução passo a passo excessivamente resumido.',
-    });
-  }
-  if (ambiguityIssues.some((i) => i.code === 'VAZAMENTO_RESPOSTA_DICA')) {
-    clarityScore = Math.max(0, clarityScore - 5);
-  }
-
-  // Distractor Quality (10 pts) — checks T09 mathematical equivalence across all options
+  // Stage C: Distractors & mathematical equivalence check
   let distractorScore = 10;
+  const distractorIssues: ValidationIssue[] = [];
   if (question.options.length < 4) {
     distractorScore = 0;
-    issues.push({
+    distractorIssues.push({
       code: 'OPCOES_INSUFICIENTES',
+      category: 'PROBLEMA_DISTRATOR',
       severity: 'critical',
       criterion: 'A',
       message: 'Questão de múltipla escolha deve possuir ao menos 4 alternativas.',
@@ -549,8 +746,9 @@ export function validateSingleQuestion(question: MathQuestion): QuestionAuditRes
           a.parsed.unit === b.parsed.unit;
         if (sameText || sameMath) {
           hasEquivalence = true;
-          issues.push({
+          distractorIssues.push({
             code: 'DISTRATOR_EQUIVALENTE',
+            category: 'PROBLEMA_DISTRATOR',
             severity: 'critical',
             criterion: 'A',
             message: `Alternativas ${a.opt.letter} ("${a.opt.text}") e ${b.opt.letter} ("${b.opt.text}") são matematicamente equivalentes.`,
@@ -558,23 +756,154 @@ export function validateSingleQuestion(question: MathQuestion): QuestionAuditRes
         }
       }
     }
-    if (hasEquivalence) {
-      distractorScore = 0;
-    }
+    if (hasEquivalence) distractorScore = 0;
 
-    const missingDiagnosis = question.options.filter(
-      (o) => !o.isCorrect && o.errorDiagnosis.trim().length < 10
+    const unjustified = question.options.filter(
+      (o) =>
+        !o.isCorrect &&
+        (o.errorDiagnosis.trim().length < 10 ||
+          !o.generatedByErrorRoute ||
+          o.simulatedErrorRoute.trim().length === 0)
     );
-    if (missingDiagnosis.length > 0) {
-      distractorScore = Math.max(0, distractorScore - 4);
-      issues.push({
-        code: 'DISTRATOR_SEM_DIAGNOSTICO',
-        severity: 'warning',
+    if (unjustified.length > 0) {
+      distractorScore = Math.max(0, distractorScore - 5);
+      distractorIssues.push({
+        code: 'DISTRATOR_SEM_JUSTIFICATIVA',
+        category: 'PROBLEMA_DISTRATOR',
+        severity: 'critical',
         criterion: 'C',
-        message: 'Nem todos os distratores possuem mapeamento para um erro conceitual identificável.',
+        message: `${unjustified.length} distrator(es) sem justificativa de erro conceitual ou sem rota de erro simulada.`,
       });
     }
   }
+  issues.push(...distractorIssues);
+
+  validationSteps.push({
+    stage: 'C_DISTRACTORS',
+    label: 'Equivalência e rotas de erro dos distratores',
+    status: distractorIssues.length === 0 ? 'passed' : 'failed',
+    detail:
+      distractorIssues.length === 0
+        ? '4 alternativas matematicamente distintas; todos os distratores gerados por rotas de erro identificáveis.'
+        : distractorIssues.map((i) => i.message).join(' | '),
+    automated: true,
+  });
+
+  // Stage D: Independent Trap Proof (Part 3)
+  const trapValidation = independentSol
+    ? validateConceptualTrap(
+        question,
+        independentSol.canonicalRational,
+        independentSol.unit
+      )
+    : {
+        proven: false,
+        estimatedSubtlety: 0,
+        matchesRequested: false,
+        reproducedWrongValue: 'N/A',
+        foundInDistractors: false,
+        matchedDistractorLetter: null,
+        proofTrace: 'Não verificável devido a falha na resolução matemática.',
+        issues: ['Resolução matemática falhou antes da validação da armadilha.'],
+      };
+
+  let trapScore = 20;
+  if (!trapValidation.proven) {
+    trapScore = 0;
+    issues.push({
+      code: 'ARMADILHA_NAO_COMPROVADA',
+      category: 'ARMADILHA_INVALIDA',
+      severity: strictTrap ? 'critical' : 'warning',
+      criterion: 'C',
+      message: trapValidation.proofTrace,
+    });
+  } else if (!trapValidation.matchesRequested) {
+    trapScore = Math.max(10, trapScore - 5);
+    issues.push({
+      code: 'SUTILEZA_ARMADILHA_DIVERGENTE',
+      category: 'ARMADILHA_INVALIDA',
+      severity: 'warning',
+      criterion: 'D',
+      message: `Armadilha solicitada ${question.requestedTrapDifficulty}/5 vs. sutileza estimada ${trapValidation.estimatedSubtlety}/5.`,
+    });
+  }
+
+  validationSteps.push({
+    stage: 'D_TRAP_PROOF',
+    label: 'Comprovação independente da armadilha',
+    status: trapValidation.proven
+      ? trapValidation.matchesRequested
+        ? 'passed'
+        : 'warning'
+      : 'failed',
+    detail: `${trapValidation.proofTrace} (Sutileza estimada: ${trapValidation.estimatedSubtlety}/5; solicitada: ${question.requestedTrapDifficulty}/5).`,
+    automated: true,
+  });
+
+  // Stage E: Independent Difficulty Rubric (Part 4)
+  const difficultyEvaluation = evaluateMathDifficultyRubric(question);
+  let difficultyScore = 15;
+  if (!difficultyEvaluation.matchesRequested) {
+    const absDiff = Math.abs(difficultyEvaluation.divergence);
+    difficultyScore = absDiff >= 2 ? 0 : 8;
+    issues.push({
+      code: 'DIFICULDADE_INCOMPATIVEL_RUBRICA',
+      category: 'DIFICULDADE_INCOMPATIVEL',
+      severity: strictDifficulty || absDiff >= 2 ? 'critical' : 'warning',
+      criterion: 'D',
+      message: `Dificuldade solicitada (${difficultyEvaluation.requested}/5) diverge da rubrica heurística (${difficultyEvaluation.estimated}/5).`,
+    });
+  }
+
+  validationSteps.push({
+    stage: 'E_DIFFICULTY_RUBRIC',
+    label: 'Rubrica heurística de dificuldade matemática',
+    status: difficultyEvaluation.matchesRequested
+      ? 'passed'
+      : Math.abs(difficultyEvaluation.divergence) >= 2 || strictDifficulty
+        ? 'failed'
+        : 'warning',
+    detail: difficultyEvaluation.rationale,
+    automated: true,
+  });
+
+  // Stage F: Text Clarity & Ambiguity Linter
+  const ambiguityIssues = detectStatementAmbiguity(
+    question.statement,
+    question.hint,
+    question.correctAnswer
+  );
+  issues.push(...ambiguityIssues);
+  let clarityScore = 10;
+  if (ambiguityIssues.some((i) => i.severity === 'critical')) {
+    clarityScore = 0;
+    trapScore = 0; // Ambiguity invalidates trap legitimacy per Part 3
+  } else if (ambiguityIssues.length > 0 || question.statement.trim().length < 25) {
+    clarityScore = 5;
+  }
+
+  validationSteps.push({
+    stage: 'F_TEXT_CLARITY',
+    label: 'Clareza textual e detecção de ambiguidade',
+    status:
+      ambiguityIssues.some((i) => i.severity === 'critical')
+        ? 'failed'
+        : ambiguityIssues.length > 0
+          ? 'warning'
+          : 'passed',
+    detail:
+      ambiguityIssues.length === 0
+        ? 'Nenhum padrão sintático ambíguo ou vazamento de resposta detectado pelo linter determinístico.'
+        : ambiguityIssues.map((i) => i.message).join(' | '),
+    automated: true,
+  });
+
+  // Sync question's display difficulty fields to estimated values without mutating requested targets
+  const auditedQuestion: MathQuestion = {
+    ...question,
+    mathDifficulty: difficultyEvaluation.estimated,
+    trapDifficulty: trapValidation.estimatedSubtlety,
+  };
 
   const total =
     mathScore + paramScore + trapScore + difficultyScore + clarityScore + distractorScore;
@@ -591,210 +920,582 @@ export function validateSingleQuestion(question: MathQuestion): QuestionAuditRes
     total,
   };
 
+  const pendingHumanChecks = [
+    'Revisão editorial da coerência semântica completa entre a narrativa contextualizada e a representação matemática.',
+    'Calibração psicométrica empírica (TRI/aplicação com estudantes) — a rubrica automática é uma estimativa heurística.',
+  ];
+
   const justification = approved
-    ? `Aprovada com ${total}/100 sem erros críticos; resolução independente confirmou "${independentAnswer}" com alternativa única e distratores distintos.`
-    : `Reprovada (${total}/100): ${criticalErrors.map((e) => e.message).join(' | ') || 'pontuação abaixo do mínimo de 90/100'}.`;
+    ? `Aprovada (${total}/100, zero erros críticos): cálculo independente confirmou "${independentAnswer}", armadilha reproduzida (${trapValidation.matchedDistractorLetter}) e rubrica estimou ${difficultyEvaluation.estimated}/5.`
+    : `Reprovada (${total}/100): ${criticalErrors.map((e) => `[${e.category}] ${e.message}`).join(' | ') || 'nota abaixo do mínimo de 90/100'}.`;
 
   return {
-    question,
+    question: auditedQuestion,
+    status: approved ? 'approved' : 'rejected',
     approved,
     independentAnswer,
+    independentExactRational,
     independentTrace,
+    difficultyEvaluation,
+    trapValidation,
     rubric,
+    validationSteps,
     issues,
+    pendingHumanChecks,
     justification,
   };
 }
 
 /**
- * Criterion E: Checks structural diversity across a batch (T08).
+ * Legacy helper kept exported for T08 & backward compatibility.
  */
 export function detectBatchDuplicates(questions: MathQuestion[]): ValidationIssue[] {
-  const seenTemplates = new Map<TemplateId, string>();
+  const seenSignatures = new Map<string, string>();
   const issues: ValidationIssue[] = [];
   for (const q of questions) {
-    const existingId = seenTemplates.get(q.templateId);
+    const existingId = seenSignatures.get(q.canonicalSignature);
     if (existingId) {
       issues.push({
         code: 'DUPLICACAO_ESTRUTURAL',
+        category: 'REPETICAO',
         severity: 'critical',
         criterion: 'E',
-        message: `Duplicação estrutural detectada entre ${existingId} e ${q.id} (mesmo molde ${q.templateId} com troca superficial de números).`,
+        message: `Duplicação estrutural detectada entre ${existingId} e ${q.id} (assinatura ${q.canonicalSignature}).`,
       });
     } else {
-      seenTemplates.set(q.templateId, q.id);
+      seenSignatures.set(q.canonicalSignature, q.id);
     }
   }
   return issues;
 }
 
 /**
- * Executes the full audit lifecycle:
- * 1. Generate 10 candidates
- * 2. Independently validate each item & check batch diversity
- * 3. Reject & automatically replace any failed candidate using an unused reserve template
- * 4. Re-validate the full final batch and compile sections 1–8 of the Final Audit Report
+ * Controlled batch generation & validation flow (Part 6 & Part 8):
+ * - Selects compatible templates seeded deterministically
+ * - Independently validates every candidate (and every replacement!)
+ * - Enforces 3-level repetition/similarity checks
+ * - Enforces configurable maxAttempts guard (zero infinite loops)
+ * - Never declares batch approved if approvedCount < targetCount
  */
-export function runBatchAudit(seed = 202601, stressMode = false): BatchAuditReport {
-  const rng = createSeededRng(seed + 7919);
-  const initialCandidates = generateCandidateBatch(seed, stressMode);
+export function runControlledBatch(partialConfig: Partial<BatchConfig> = {}): BatchAuditReport {
+  const startTime = nowMs();
 
+  const targetCount = partialConfig.targetCount ?? 10;
+  const seed = partialConfig.seed ?? 202601;
+  const requestedMathDifficulty = partialConfig.requestedMathDifficulty ?? 3;
+  const requestedTrapDifficulty = partialConfig.requestedTrapDifficulty ?? 4;
+  const maxAttempts = partialConfig.maxAttempts ?? Math.max(targetCount * 8, 40);
+  const maxStructuralPerTemplate =
+    partialConfig.maxStructuralPerTemplate ??
+    (targetCount <= ALL_ARITHMETIC_TEMPLATES.length
+      ? 1
+      : Math.ceil(targetCount / ALL_ARITHMETIC_TEMPLATES.length));
+  const injectFaultsCount = partialConfig.injectFaultsCount ?? 0;
+  const allowDifficultyFlexibility = partialConfig.allowDifficultyFlexibility ?? false;
+
+  const rng = createSeededRng(seed);
+
+  // Build deterministic shuffled template queue cycled cleanly across attempts
+  const shuffledTemplates: TemplateId[] = [...ALL_ARITHMETIC_TEMPLATES];
+  for (let i = shuffledTemplates.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [shuffledTemplates[i], shuffledTemplates[j]] = [shuffledTemplates[j], shuffledTemplates[i]];
+  }
+
+  const approvedItems: QuestionAuditResult[] = [];
   const rejectedArchive: QuestionAuditResult[] = [];
   const replacements: ReplacementRecord[] = [];
-  const finalItems: QuestionAuditResult[] = [];
-  const usedTemplates = new Set<TemplateId>(initialCandidates.map((q) => q.templateId));
-  let reserveIdx = 0;
 
-  for (let i = 0; i < initialCandidates.length; i++) {
-    const candidate = initialCandidates[i];
-    const audit = validateSingleQuestion(candidate);
+  let attempts = 0;
+  let exactRepetitionsRejected = 0;
+  let structuralRepetitionsRejected = 0;
+  let faultsInjectedSoFar = 0;
+  let pendingReplacementFor: QuestionAuditResult | null = null;
+  let revalidatedCount = 0;
 
-    if (audit.approved) {
-      finalItems.push(audit);
-    } else {
-      rejectedArchive.push(audit);
-
-      // Select unused reserve template to guarantee zero structural duplication
-      let replacementTemplate: TemplateId;
-      if (reserveIdx < RESERVE_TEMPLATES.length) {
-        replacementTemplate = RESERVE_TEMPLATES[reserveIdx++];
-      } else {
-        // Fallback: regenerate same template cleanly with a fresh seed
-        replacementTemplate = candidate.templateId;
-      }
-      usedTemplates.add(replacementTemplate);
-
-      const newId = `${candidate.id}-R1`;
-      const replacementQ = buildQuestionFromTemplate(
-        replacementTemplate,
-        newId,
-        Math.floor(rng() * 10),
-        rng
-      );
-      const replacementAudit = validateSingleQuestion(replacementQ);
-      replacementAudit.replacedFromId = candidate.id;
-
-      replacements.push({
-        rejectedId: candidate.id,
-        rejectedTemplateId: candidate.templateId,
-        rejectedScore: audit.rubric.total,
-        criticalErrors: audit.issues
-          .filter((x) => x.severity === 'critical')
-          .map((x) => `${x.code}: ${x.message}`),
-        replacedById: replacementQ.id,
-        replacedByTemplateId: replacementTemplate,
-        reason: audit.justification,
-      });
-
-      finalItems.push(replacementAudit);
+  // Deterministic injection indices spread across initial candidates when fault injection is requested
+  const faultTriggerAttempts = new Set<number>();
+  if (injectFaultsCount > 0) {
+    for (let f = 0; f < injectFaultsCount; f++) {
+      faultTriggerAttempts.add(2 + f * 3);
     }
   }
 
-  // Re-validate batch-level diversity across final 10 items
-  const duplicateIssues = detectBatchDuplicates(finalItems.map((it) => it.question));
+  while (approvedItems.length < targetCount && attempts < maxAttempts) {
+    attempts++;
+    const templateId = shuffledTemplates[(attempts - 1) % shuffledTemplates.length];
+    const slotNum = String(approvedItems.length + 1).padStart(2, '0');
+    const candId = pendingReplacementFor
+      ? `Q-ARI-${slotNum}-R${attempts}`
+      : `Q-ARI-${slotNum}-A${attempts}`;
 
-  const approvedCount = finalItems.filter((it) => it.approved).length;
+    let candidate = buildQuestionFromTemplate({
+      templateId,
+      id: candId,
+      seedUsed: seed,
+      requestedMathDifficulty,
+      requestedTrapDifficulty,
+      rng,
+    });
+
+    if (faultTriggerAttempts.has(attempts) && faultsInjectedSoFar < injectFaultsCount) {
+      const faultType = (faultsInjectedSoFar % 3) as 0 | 1 | 2;
+      candidate = injectDefectiveFault(candidate, faultType);
+      faultsInjectedSoFar++;
+    }
+
+    const audit = validateSingleQuestion(candidate, {
+      strictDifficultyMatch: !allowDifficultyFlexibility,
+      strictTrapProof: true,
+    });
+
+    // Stage G: 3-level repetition & diversity check against already-approved pool
+    const divCheck = checkCandidateAgainstPool(
+      audit.question,
+      approvedItems.map((it) => it.question),
+      maxStructuralPerTemplate
+    );
+
+    if (!divCheck.allowed) {
+      if (divCheck.level === 'exact') exactRepetitionsRejected++;
+      if (divCheck.level === 'structural') structuralRepetitionsRejected++;
+
+      const repIssue: ValidationIssue = {
+        code: divCheck.level === 'exact' ? 'REPETICAO_EXATA' : 'REPETICAO_ESTRUTURAL',
+        category: 'REPETICAO',
+        severity: 'critical',
+        criterion: 'E',
+        message: divCheck.reason,
+      };
+      audit.issues.push(repIssue);
+      audit.approved = false;
+      audit.status = 'rejected';
+      audit.justification = `Reprovada por diversidade: ${divCheck.reason}`;
+      audit.validationSteps.push({
+        stage: 'G_DIVERSITY',
+        label: 'Diversidade e anti-repetição no lote',
+        status: 'failed',
+        detail: divCheck.reason,
+        automated: true,
+      });
+    } else {
+      audit.validationSteps.push({
+        stage: 'G_DIVERSITY',
+        label: 'Diversidade e anti-repetição no lote',
+        status: divCheck.level === 'near' ? 'warning' : 'passed',
+        detail: divCheck.reason,
+        automated: true,
+      });
+    }
+
+    if (audit.approved) {
+      if (pendingReplacementFor) {
+        audit.replacedFromId = pendingReplacementFor.question.id;
+        revalidatedCount++;
+        const categories = Array.from(
+          new Set(pendingReplacementFor.issues.map((i) => i.category))
+        );
+        replacements.push({
+          rejectedId: pendingReplacementFor.question.id,
+          rejectedTemplateId: pendingReplacementFor.question.templateId,
+          rejectedScore: pendingReplacementFor.rubric.total,
+          categories,
+          criticalErrors: pendingReplacementFor.issues
+            .filter((i) => i.severity === 'critical')
+            .map((i) => `[${i.category}] ${i.code}: ${i.message}`),
+          replacedById: audit.question.id,
+          replacedByTemplateId: audit.question.templateId,
+          reason: pendingReplacementFor.justification,
+        });
+        pendingReplacementFor = null;
+      }
+      approvedItems.push(audit);
+    } else {
+      rejectedArchive.push(audit);
+      // Track non-repetition rejections (or first rejection for this slot) for replacement audit trail
+      if (!pendingReplacementFor) {
+        pendingReplacementFor = audit;
+      }
+    }
+  }
+
+  const maxAttemptsReached = approvedItems.length < targetCount && attempts >= maxAttempts;
+  const approvedCount = approvedItems.length;
   const rejectedCount = rejectedArchive.length;
   const replacedCount = replacements.length;
-  const scores = finalItems.map((it) => it.rubric.total);
+  const approvalRatePct =
+    attempts > 0 ? Number(((approvedCount / attempts) * 100).toFixed(1)) : 0;
+
+  const scores = approvedItems.map((it) => it.rubric.total);
   const averageScore =
     scores.length > 0 ? Number((scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1)) : 0;
   const minScore = scores.length > 0 ? Math.min(...scores) : 0;
 
-  const batchApproved =
-    finalItems.length === 10 &&
-    approvedCount === 10 &&
-    minScore >= 90 &&
-    duplicateIssues.length === 0;
+  const similarity = analyzeBatchSimilarity(
+    approvedItems.map((it) => it.question),
+    exactRepetitionsRejected,
+    structuralRepetitionsRejected
+  );
 
-  // Concept distribution
-  const conceptMap = new Map<string, { code: ConceptCode; concept: string; count: number }>();
-  for (const item of finalItems) {
-    const key = `${item.question.conceptCode}|${item.question.conceptName}`;
-    const prev = conceptMap.get(key);
-    if (prev) {
-      prev.count++;
-    } else {
-      conceptMap.set(key, {
-        code: item.question.conceptCode,
-        concept: item.question.conceptName,
-        count: 1,
-      });
-    }
+  const batchApproved =
+    approvedCount === targetCount &&
+    minScore >= 90 &&
+    !maxAttemptsReached &&
+    approvedItems.every((it) => it.approved);
+
+  // Failure counts by category across all rejected candidates
+  const failureCountsByCategory: Record<RejectionCategory, number> = {
+    ERRO_MATEMATICO: 0,
+    VIOLACAO_RESTRICAO: 0,
+    PROBLEMA_TEXTO: 0,
+    PROBLEMA_DISTRATOR: 0,
+    ARMADILHA_INVALIDA: 0,
+    DIFICULDADE_INCOMPATIVEL: 0,
+    REPETICAO: 0,
+  };
+  for (const rej of rejectedArchive) {
+    const cats = new Set(rej.issues.map((i) => i.category));
+    cats.forEach((cat) => {
+      failureCountsByCategory[cat]++;
+    });
   }
 
-  // Trap distribution
-  const trapMap = new Map<string, number>();
-  for (const item of finalItems) {
-    const t = item.question.trapType;
-    trapMap.set(t, (trapMap.get(t) ?? 0) + 1);
+  // Distributions with separated familyCode, conceptId, trapId
+  const subtopicMap = new Map<string, number>();
+  const conceptMap = new Map<
+    string,
+    {
+      familyCode: FamilyCode;
+      conceptId: string;
+      concept: string;
+      trapId: string;
+      trapCategory: string;
+      questionCount: number;
+    }
+  >();
+  const trapMap = new Map<
+    string,
+    { trapId: string; trapCategory: string; trapType: string; questionCount: number }
+  >();
+  const mathDiffMap = new Map<number, { requestedCount: number; estimatedCount: number }>();
+  const trapDiffMap = new Map<number, { requestedCount: number; validatedCount: number }>();
+
+  for (const item of approvedItems) {
+    const q = item.question;
+    subtopicMap.set(q.subtopic, (subtopicMap.get(q.subtopic) ?? 0) + 1);
+
+    const prevConcept = conceptMap.get(q.conceptId);
+    if (prevConcept) {
+      prevConcept.questionCount++;
+    } else {
+      conceptMap.set(q.conceptId, {
+        familyCode: q.familyCode,
+        conceptId: q.conceptId,
+        concept: q.conceptName,
+        trapId: q.trapId,
+        trapCategory: q.trapCategory,
+        questionCount: 1,
+      });
+    }
+
+    const prevTrap = trapMap.get(q.trapId);
+    if (prevTrap) {
+      prevTrap.questionCount++;
+    } else {
+      trapMap.set(q.trapId, {
+        trapId: q.trapId,
+        trapCategory: q.trapCategory,
+        trapType: q.trapType,
+        questionCount: 1,
+      });
+    }
+
+    const reqM = item.difficultyEvaluation.requested;
+    const estM = item.difficultyEvaluation.estimated;
+    mathDiffMap.set(reqM, {
+      requestedCount: (mathDiffMap.get(reqM)?.requestedCount ?? 0) + 1,
+      estimatedCount: mathDiffMap.get(reqM)?.estimatedCount ?? 0,
+    });
+    mathDiffMap.set(estM, {
+      requestedCount: mathDiffMap.get(estM)?.requestedCount ?? 0,
+      estimatedCount: (mathDiffMap.get(estM)?.estimatedCount ?? 0) + 1,
+    });
+
+    const reqT = q.requestedTrapDifficulty;
+    const valT = item.trapValidation.estimatedSubtlety;
+    trapDiffMap.set(reqT, {
+      requestedCount: (trapDiffMap.get(reqT)?.requestedCount ?? 0) + 1,
+      validatedCount: trapDiffMap.get(reqT)?.validatedCount ?? 0,
+    });
+    trapDiffMap.set(valT, {
+      requestedCount: trapDiffMap.get(valT)?.requestedCount ?? 0,
+      validatedCount: (trapDiffMap.get(valT)?.validatedCount ?? 0) + 1,
+    });
   }
 
   const generatorProblemsFound: string[] = [];
   if (rejectedArchive.length > 0) {
-    for (const rej of rejectedArchive) {
-      const crits = rej.issues.filter((i) => i.severity === 'critical').map((i) => `${i.code}: ${i.message}`);
+    for (const rej of rejectedArchive.slice(0, 12)) {
+      const crits = rej.issues
+        .filter((i) => i.severity === 'critical')
+        .map((i) => `[${i.category}] ${i.code}: ${i.message}`);
       generatorProblemsFound.push(
-        `[${rej.question.id}] Reprovada (${rej.rubric.total}/100) — ${crits.join(' ; ')} (substituída automaticamente).`
+        `[${rej.question.id}] Reprovada (${rej.rubric.total}/100) — ${crits.join(' ; ')}`
+      );
+    }
+    if (rejectedArchive.length > 12) {
+      generatorProblemsFound.push(
+        `... e mais ${rejectedArchive.length - 12} candidata(s) reprovada(s) registradas no arquivo completo.`
       );
     }
   }
-  if (duplicateIssues.length > 0) {
-    for (const d of duplicateIssues) {
-      generatorProblemsFound.push(`[LOTE] ${d.code}: ${d.message}`);
-    }
+  if (maxAttemptsReached) {
+    generatorProblemsFound.push(
+      `Limite máximo de tentativas (${maxAttempts}) atingido com apenas ${approvedCount}/${targetCount} questões aprovadas.`
+    );
   }
   if (generatorProblemsFound.length === 0) {
     generatorProblemsFound.push(
-      'Nenhum erro matemático, parâmetro inválido, ambiguidade, duplicação estrutural ou distrator equivalente foi detectado nas 10 questões geradas neste lote.'
+      'Nenhuma candidata foi reprovada neste lote específico. Observação: 0 substituições indica ausência de falhas detectadas neste seed — não comprova o mecanismo de substituição (use "Simular falhas" ou a suíte de testes para exercitá-lo).'
     );
   }
 
-  const readyForLargerBatches = batchApproved && !stressMode;
-  const verdictText = batchApproved
-    ? stressMode
-      ? 'Lote final aprovado (10/10 com nota ≥ 90/100) após rejeição e substituição automática das falhas injetadas no modo estresse. O validador bloqueou os defeitos corretamente; para produção em escala, o gerador deve operar sem injeção de falhas e com expansão do catálogo de moldes.'
-      : 'Lote aprovado (10/10 válidas, nota mínima ≥ 90/100 e zero erros críticos). O gerador está apto para lotes maiores desde que cada novo molde passe pelo validador independente com aritmética racional exata e que o catálogo de estruturas seja expandido proporcionalmente ao tamanho do lote para evitar repetição estrutural.'
-    : 'Lote reprovado: existem pendências críticas ou pontuação abaixo de 90/100.';
+  const scalabilityStatus = !batchApproved
+    ? 'LOTE_PARCIAL_OU_REPROVADO'
+    : targetCount >= 50
+      ? 'LOTE_ESTRESSE_CONCLUIDO'
+      : 'LOTE_APROVADO_ESCALABILIDADE_NAO_DEMONSTRADA';
+
+  const verdictText = !batchApproved
+    ? `Lote NÃO aprovado: apenas ${approvedCount} de ${targetCount} questões atingiram os critérios obrigatórios em ${attempts} tentativas (limite ${maxAttempts}). Verifique os motivos categorizados de rejeição antes de escalar.`
+    : targetCount >= 50
+      ? `Lote de estresse de ${targetCount} questões concluído com ${approvedCount}/${targetCount} aprovadas em ${attempts} tentativas (${similarity.distinctStructuresCount} estruturas distintas, ${similarity.structuralRepetitionsInBatch} repetições estruturais dentro do teto de ${maxStructuralPerTemplate}/molde e 0 repetições exatas).`
+      : `Lote atual aprovado (${approvedCount}/${targetCount} válidas com nota mínima ${minScore}/100 e zero erros críticos); escalabilidade para lotes maiores ainda não demonstrada apenas por este lote — execute o lote de estresse de 50 questões e a bateria de 10 sementes para evidência estatística.`;
+
+  const durationMs = Number((nowMs() - startTime).toFixed(2));
 
   return {
+    reportVersion: '2.0.0',
     seed,
-    stressMode,
+    stressMode: injectFaultsCount > 0 || targetCount >= 50,
     generatedAtIso: new Date().toISOString(),
+    durationMs,
     config: {
       subject: 'Aritmética',
-      mathDifficultyTarget: '3/5 (intermediária)',
-      trapDifficultyTarget: '4/5 (difícil)',
-      targetCount: 10,
+      subjectId: 'ARITMETICA',
+      mathDifficultyTarget: `${requestedMathDifficulty}/5`,
+      trapDifficultyTarget: `${requestedTrapDifficulty}/5`,
+      requestedMathDifficulty,
+      requestedTrapDifficulty,
+      targetCount,
+      maxAttempts,
+      maxStructuralPerTemplate,
+      injectFaultsCount,
     },
-    items: finalItems,
+    items: approvedItems,
     rejectedArchive,
     replacements,
+    similarity,
     summary: {
-      totalEvaluated: initialCandidates.length + replacements.length,
+      requestedCount: targetCount,
+      generatedCandidatesCount: attempts,
+      totalAttempts: attempts,
+      maxAttemptsReached,
+      totalEvaluated: attempts,
       approvedCount,
       rejectedCount,
       replacedCount,
+      revalidatedCount,
+      approvalRatePct,
       averageScore,
       minScore,
       batchApproved,
     },
+    failureCountsByCategory,
+    subtopicDistribution: Array.from(subtopicMap.entries())
+      .map(([subtopic, questionCount]) => ({ subtopic, questionCount }))
+      .sort((a, b) => b.questionCount - a.questionCount),
     conceptDistribution: Array.from(conceptMap.values()).sort((a, b) =>
-      a.code.localeCompare(b.code)
+      a.conceptId.localeCompare(b.conceptId)
     ),
-    trapDistribution: Array.from(trapMap.entries()).map(([trapType, count]) => ({
-      trapType,
-      count,
-    })),
+    trapDistribution: Array.from(trapMap.values()).sort((a, b) =>
+      a.trapId.localeCompare(b.trapId)
+    ),
+    mathDifficultyDistribution: Array.from(mathDiffMap.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([level, counts]) => ({ level, ...counts })),
+    trapDifficultyDistribution: Array.from(trapDiffMap.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([level, counts]) => ({ level, ...counts })),
     generatorProblemsFound,
-    conclusion: {
-      readyForLargerBatches,
-      verdictText,
-      caveats: [
-        'A verificação matemática executada nesta plataforma utiliza motor aritmético racional exato em TypeScript (BigInt) e parser AST próprio — não utiliza SymPy ou CAS externo.',
-        'Atualmente o catálogo contém 12 moldes estruturais distintos (10 principais + 2 reservas); lotes acima de 12 questões sem repetição estrutural exigem novos moldes validados.',
-        'O detector de ambiguidade linguística baseia-se em regras determinísticas de sintaxe e precisão; revisão editorial humana continua recomendada ao introduzir novos textos.',
+    verificationBoundaries: {
+      automatedFacts: [
+        'Cálculo matemático independente via frações racionais exatas (BigInt) e parser AST recursivo (sem SymPy externo).',
+        'Comparação matemática canônica de todas as alternativas e rejeição de equivalências (ex.: 1/2 = 2/4 = 0,5 = 50%).',
+        'Reprodução independente da rota de erro de cada armadilha e confirmação de presença nos distratores.',
+        'Detecção de repetição exata (enunciado e instância parametrizada), estrutural (assinatura canônica) e similaridade próxima.',
+      ],
+      heuristicEstimates: [
+        'Classificação de dificuldade matemática (1–5) estimada por rubrica estrutural de 7 fatores (0–20 pontos).',
+        'Nível de sutileza da armadilha (0–5) estimado por regras estruturais e quantidade de rotas de erro.',
+        'Nota complementar de qualidade (0–100) — nota 100/100 indica ausência de falhas detectadas pelas regras atuais, não perfeição pedagógica absoluta.',
+      ],
+      pendingHumanReview: [
+        'Coerência semântica completa de enunciados contextualizados em língua portuguesa.',
+        'Calibração psicométrica empírica (dificuldade real e poder discriminativo via aplicação com estudantes).',
       ],
     },
+    conclusion: {
+      scalabilityStatus,
+      readyForLargerBatches: targetCount >= 50 && batchApproved && injectFaultsCount === 0,
+      verdictText,
+      caveats: [
+        `Catálogo atual possui ${ALL_ARITHMETIC_TEMPLATES.length} moldes estruturais distintos de Aritmética; lotes acima de ${ALL_ARITHMETIC_TEMPLATES.length} questões exigem reutilização controlada de estruturas com parâmetros diferentes (teto configurado: ${maxStructuralPerTemplate}/estrutura).`,
+        'A verificação matemática usa motor racional exato próprio em TypeScript (BigInt), sem dependência de SymPy ou CAS externo.',
+        'A nota 100/100 e a classificação 3/5 são verificações técnicas/heurísticas e não substituem revisão pedagógica e validação psicométrica.',
+      ],
+    },
+  };
+}
+
+/**
+ * Backward-compatible entry point used by default views and existing callers.
+ */
+export function runBatchAudit(seed = 202601, stressMode = false): BatchAuditReport {
+  return runControlledBatch({
+    targetCount: 10,
+    seed,
+    requestedMathDifficulty: 3,
+    requestedTrapDifficulty: 4,
+    injectFaultsCount: stressMode ? 3 : 0,
+    maxStructuralPerTemplate: 1,
+  });
+}
+
+/**
+ * Executes the mandatory 50-question Arithmetic stress batch with explicit structural cap and full validation.
+ */
+export function runStress50Batch(seed = 202650): BatchAuditReport {
+  return runControlledBatch({
+    targetCount: 50,
+    seed,
+    requestedMathDifficulty: 3,
+    requestedTrapDifficulty: 4,
+    maxAttempts: 400,
+    maxStructuralPerTemplate: 3, // 18 templates * 3 = 54 capacity >= 50 without any exact duplicates
+    injectFaultsCount: 0,
+    allowDifficultyFlexibility: true,
+  });
+}
+
+/**
+ * Executes 10 independent 10-question batches across 10 distinct seeds (Part 7),
+ * measuring cross-seed exact duplicates, coverage, approval/replacement rates, and determinism.
+ */
+export function runMultiSeedStabilitySuite(
+  seeds: number[] = [202601, 202602, 202603, 202604, 202605, 202606, 202607, 202608, 202609, 202610]
+): MultiSeedStabilityReport {
+  const start = nowMs();
+  const rows: MultiSeedBatchRow[] = [];
+  const seenExactKeysGlobal = new Map<string, number>();
+  const distinctConcepts = new Set<string>();
+  const distinctTraps = new Set<string>();
+
+  let totalQuestionsApproved = 0;
+  let totalQuestionsRequested = 0;
+  let totalAttempts = 0;
+  let totalRejected = 0;
+  let totalReplaced = 0;
+  let crossSeedExactDuplicates = 0;
+
+  let firstBatchSnapshot = '';
+
+  for (let idx = 0; idx < seeds.length; idx++) {
+    const s = seeds[idx];
+    const batch = runControlledBatch({
+      targetCount: 10,
+      seed: s,
+      requestedMathDifficulty: 3,
+      requestedTrapDifficulty: 4,
+      maxStructuralPerTemplate: 1,
+      injectFaultsCount: 0,
+    });
+
+    if (idx === 0) {
+      firstBatchSnapshot = JSON.stringify(
+        batch.items.map((it) => ({
+          id: it.question.id,
+          stmt: it.question.statement,
+          ans: it.question.correctAnswer,
+        }))
+      );
+    }
+
+    totalQuestionsApproved += batch.summary.approvedCount;
+    totalQuestionsRequested += batch.summary.requestedCount;
+    totalAttempts += batch.summary.totalAttempts;
+    totalRejected += batch.summary.rejectedCount;
+    totalReplaced += batch.summary.replacedCount;
+
+    for (const item of batch.items) {
+      distinctConcepts.add(item.question.conceptId);
+      distinctTraps.add(item.question.trapId);
+      const exactKey = buildExactInstanceKey(item.question);
+      if (seenExactKeysGlobal.has(exactKey)) {
+        crossSeedExactDuplicates++;
+      } else {
+        seenExactKeysGlobal.set(exactKey, s);
+      }
+    }
+
+    const activeRejCats = Object.entries(batch.failureCountsByCategory)
+      .filter(([, count]) => count > 0)
+      .map(([cat, count]) => `${cat}: ${count}`);
+
+    rows.push({
+      seed: s,
+      requestedCount: batch.summary.requestedCount,
+      approvedCount: batch.summary.approvedCount,
+      rejectedCount: batch.summary.rejectedCount,
+      replacedCount: batch.summary.replacedCount,
+      attempts: batch.summary.totalAttempts,
+      approvalRatePct: batch.summary.approvalRatePct,
+      subtopicsCovered: batch.subtopicDistribution.length,
+      batchApproved: batch.summary.batchApproved,
+      rejectionSummary: activeRejCats.length > 0 ? activeRejCats.join(', ') : 'Nenhuma rejeição',
+    });
+  }
+
+  // Deterministic reproducibility check on first seed
+  const replay = runControlledBatch({
+    targetCount: 10,
+    seed: seeds[0],
+    requestedMathDifficulty: 3,
+    requestedTrapDifficulty: 4,
+    maxStructuralPerTemplate: 1,
+    injectFaultsCount: 0,
+  });
+  const replaySnapshot = JSON.stringify(
+    replay.items.map((it) => ({
+      id: it.question.id,
+      stmt: it.question.statement,
+      ans: it.question.correctAnswer,
+    }))
+  );
+
+  return {
+    seedsTested: seeds,
+    batchSize: 10,
+    totalQuestionsApproved,
+    totalQuestionsRequested,
+    totalAttempts,
+    totalRejected,
+    totalReplaced,
+    crossSeedExactDuplicates,
+    crossSeedDistinctConcepts: distinctConcepts.size,
+    crossSeedDistinctTraps: distinctTraps.size,
+    deterministicReproducibilityPassed: firstBatchSnapshot === replaySnapshot,
+    durationMs: Number((nowMs() - start).toFixed(2)),
+    rows,
   };
 }

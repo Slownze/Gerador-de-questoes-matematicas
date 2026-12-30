@@ -26,6 +26,24 @@ export function bigGcd(a: bigint, b: bigint): bigint {
   return x;
 }
 
+/**
+ * Exact BigInt integer square root. Returns r if r*r === n (perfect square), else null.
+ * Uses Newton's method purely in BigInt — zero floating point.
+ */
+export function exactIntSqrt(n: bigint): bigint | null {
+  if (n < 0n) {
+    throw new MathDomainError('PARAMETRO_INVALIDO', `Raiz quadrada real de número negativo: ${n}`);
+  }
+  if (n === 0n || n === 1n) return n;
+  let x0 = n >> 1n;
+  let x1 = (x0 + n / x0) >> 1n;
+  while (x1 < x0) {
+    x0 = x1;
+    x1 = (x0 + n / x0) >> 1n;
+  }
+  return x0 * x0 === n ? x0 : null;
+}
+
 export function gcd(a: number, b: number): number {
   if (!Number.isInteger(a) || !Number.isInteger(b)) {
     throw new MathDomainError('PARAMETRO_INVALIDO', `MDC requer inteiros: (${a}, ${b}).`);
@@ -59,17 +77,28 @@ export function euclideanMod(a: number, m: number): number {
   return r < 0 ? r + m : r;
 }
 
+export function formatSignedInt(n: number | bigint): string {
+  const b = typeof n === 'bigint' ? n : BigInt(Math.trunc(n));
+  return b < 0n ? `−${bigAbs(b).toString()}` : b.toString();
+}
+
 /**
  * Exact arbitrary-precision rational number backed by BigInt.
- * Always stored in canonical reduced form with positive denominator.
+ * Always stored in canonical reduced form with positive denominator (den > 0n, gcd(|num|, den) === 1n).
  */
 export class Rational {
   readonly num: bigint;
   readonly den: bigint;
 
   constructor(num: bigint | number, den: bigint | number = 1n) {
-    const n = typeof num === 'bigint' ? num : BigInt(Math.trunc(num));
-    const d = typeof den === 'bigint' ? den : BigInt(Math.trunc(den));
+    if (typeof num === 'number' && !Number.isInteger(num)) {
+      throw new MathDomainError('PARAMETRO_INVALIDO', `Numerador deve ser inteiro exato: ${num}`);
+    }
+    if (typeof den === 'number' && !Number.isInteger(den)) {
+      throw new MathDomainError('PARAMETRO_INVALIDO', `Denominador deve ser inteiro exato: ${den}`);
+    }
+    const n = typeof num === 'bigint' ? num : BigInt(num);
+    const d = typeof den === 'bigint' ? den : BigInt(den);
     if (d === 0n) {
       throw new MathDomainError('DIVISAO_POR_ZERO', 'Denominador igual a zero não é permitido.');
     }
@@ -139,17 +168,50 @@ export class Rational {
     return new Rational(this.num ** e, this.den ** e);
   }
 
+  compareTo(other: Rational): -1 | 0 | 1 {
+    const left = this.num * other.den;
+    const right = other.num * this.den;
+    if (left < right) return -1;
+    if (left > right) return 1;
+    return 0;
+  }
+
   equals(other: Rational): boolean {
     return this.num === other.num && this.den === other.den;
+  }
+
+  lt(other: Rational): boolean {
+    return this.compareTo(other) < 0;
+  }
+
+  lte(other: Rational): boolean {
+    return this.compareTo(other) <= 0;
+  }
+
+  gt(other: Rational): boolean {
+    return this.compareTo(other) > 0;
+  }
+
+  gte(other: Rational): boolean {
+    return this.compareTo(other) >= 0;
+  }
+
+  isZero(): boolean {
+    return this.num === 0n;
+  }
+
+  isPositive(): boolean {
+    return this.num > 0n;
+  }
+
+  isNegative(): boolean {
+    return this.num < 0n;
   }
 
   isInteger(): boolean {
     return this.den === 1n;
   }
 
-  /**
-   * Returns true if this rational has a terminating base-10 decimal expansion.
-   */
   isTerminatingDecimal(): boolean {
     let d = this.den;
     while (d % 2n === 0n) d /= 2n;
@@ -177,7 +239,6 @@ export class Rational {
     const scaledNum = absNum * scale;
     const quotient = scaledNum / this.den;
     const remainder = scaledNum % this.den;
-    // Standard half-up: remainder / den >= 1/2  <=>  2 * remainder >= den
     const rounded = remainder * 2n >= this.den ? quotient + 1n : quotient;
     const sign = neg && rounded !== 0n ? '−' : '';
     if (places === 0) {
@@ -203,10 +264,6 @@ export class Rational {
 /**
  * Independent recursive-descent exact arithmetic parser/evaluator.
  * Supports: +, -, *, /, ÷, ^, parentheses (...), absolute value |...|, implicit multiplication 2(-4).
- * Enforces standard mathematical precedence:
- *   -3^2 = -(3^2) = -9
- *   (-3)^2 = 9
- *   |3 - 9| = 6
  */
 type Token =
   | { type: 'num'; value: string }
@@ -290,7 +347,6 @@ export function evaluateExactExpression(expr: string): Rational {
         const right = parseUnary();
         left = t.value === '*' ? left.mul(right) : left.div(right);
       } else if (t && t.type === 'lparen') {
-        // Implicit multiplication e.g. 2(-4)
         const right = parseUnary();
         left = left.mul(right);
       } else {
@@ -304,7 +360,6 @@ export function evaluateExactExpression(expr: string): Rational {
     const t = peek();
     if (t && t.type === 'op' && (t.value === '+' || t.value === '-')) {
       consume();
-      // Unary minus binds looser than exponentiation: -3^2 === -(3^2)
       const val = parseUnary();
       return t.value === '-' ? val.neg() : val;
     }
@@ -365,20 +420,27 @@ export function evaluateExactExpression(expr: string): Rational {
   return result;
 }
 
-/**
- * Parses a formatted option string into a canonical exact Rational + normalized unit
- * to detect mathematically equivalent distractors (e.g. "1/2", "2/4", "0,5", "50%").
- */
 export interface ParsedOptionValue {
   rational: Rational;
   unit: string;
   raw: string;
 }
 
+function normalizeUnit(u: string): string {
+  const clean = u.trim().toLowerCase();
+  if (clean === '' || clean === 'un' || clean === 'unidade' || clean === 'unidades') return 'ratio';
+  if (clean === 'dia' || clean === 'dias') return 'dias';
+  if (clean === 'litro' || clean === 'litros' || clean === 'l') return 'litros';
+  if (clean === 'item' || clean === 'itens') return 'itens';
+  if (clean === 'livro' || clean === 'livros') return 'livros';
+  if (clean === 'página' || clean === 'páginas') return 'páginas';
+  if (clean === '°c/h' || clean === 'ºc/h') return '°c/h';
+  return clean;
+}
+
 export function parseOptionValue(text: string): ParsedOptionValue | null {
   const s = text.trim().replace(/\u2212/g, '-');
 
-  // Percentage phrase: "Redução de 25%" or "Aumento de 25%" or "25%"
   const pctPhrase = /^(Redução|Aumento)\s+de\s+([+-]?\d+(?:[.,]\d+)?)%$/i.exec(s);
   if (pctPhrase) {
     const dir = pctPhrase[1].toLowerCase() === 'redução' ? -1 : 1;
@@ -396,7 +458,6 @@ export function parseOptionValue(text: string): ParsedOptionValue | null {
     return { rational: val, unit: 'ratio', raw: text };
   }
 
-  // Currency BRL: "R$ 46,67" or "-R$ 12,50"
   const brl = /^([+-])?\s*R\$\s*(\d+(?:[.,]\d+)?)$/i.exec(s);
   if (brl) {
     const sign = brl[1] === '-' ? -1 : 1;
@@ -404,28 +465,24 @@ export function parseOptionValue(text: string): ParsedOptionValue | null {
     return { rational: sign < 0 ? val.neg() : val, unit: 'BRL', raw: text };
   }
 
-  // Pure fraction (optionally followed by unit): "-7/3" or "9/20" or "2/4"
-  const frac = /^([+-]?\d+)\s*\/\s*(\d+)(?:\s+([a-zA-ZÀ-ÿ/]+))?$/.exec(s);
+  const frac = /^([+-]?\d+)\s*\/\s*(\d+)(?:\s+([a-zA-ZÀ-ÿ°º/]+))?$/.exec(s);
   if (frac) {
     const num = BigInt(frac[1]);
     const den = BigInt(frac[2]);
     if (den === 0n) return null;
-    const unit = (frac[3] ?? '').toLowerCase();
     return {
       rational: new Rational(num, den),
-      unit: unit === '' ? 'ratio' : unit,
+      unit: normalizeUnit(frac[3] ?? ''),
       raw: text,
     };
   }
 
-  // Number with optional unit: "24 km/h", "90 páginas", "−4", "8,4", "5 itens"
-  const numUnit = /^([+-]?\d+(?:[.,]\d+)?)(?:\s+([a-zA-ZÀ-ÿ/]+))?$/.exec(s);
+  const numUnit = /^([+-]?\d+(?:[.,]\d+)?)(?:\s+([a-zA-ZÀ-ÿ°º/]+))?$/.exec(s);
   if (numUnit) {
     const val = Rational.fromDecimalString(numUnit[1]);
-    const unit = (numUnit[2] ?? '').toLowerCase();
     return {
       rational: val,
-      unit: unit === '' ? 'ratio' : unit,
+      unit: normalizeUnit(numUnit[2] ?? ''),
       raw: text,
     };
   }
@@ -433,9 +490,6 @@ export function parseOptionValue(text: string): ParsedOptionValue | null {
   return null;
 }
 
-/**
- * Deterministic PRNG (Mulberry32) so seeds reproduce identical batches.
- */
 export function createSeededRng(seed: number): () => number {
   let a = seed >>> 0;
   return function next(): number {

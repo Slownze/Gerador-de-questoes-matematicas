@@ -1,29 +1,51 @@
 import { useMemo, useState } from 'react';
+import { BrowserLaunchMenu } from './components/BrowserLaunchMenu';
 import { ExportSection } from './components/ExportSection';
 import { OverviewSection } from './components/OverviewSection';
 import { QuestionsSection } from './components/QuestionsSection';
 import { ReferencesSection } from './components/ReferencesSection';
 import { TechnicalTestsSection } from './components/TechnicalTestsSection';
 import { runReferenceCasesVerification } from './math/referenceCases';
-import { buildAuditMarkdownReport } from './math/reportMarkdown';
-import { runTechnicalTestSuite } from './math/technicalTests';
-import { runBatchAudit } from './math/validator';
+import { buildAuditMarkdownReport, exportBatchToJson } from './math/reportMarkdown';
+import { runTechnicalTestSuite, runUnitAndPropertyTests } from './math/technicalTests';
+import { BatchAuditReport, MultiSeedStabilityReport } from './math/types';
+import {
+  runControlledBatch,
+  runMultiSeedStabilitySuite,
+  runStress50Batch,
+} from './math/validator';
 
 type ActiveTab = 'overview' | 'questions' | 'references' | 'technical' | 'export';
 
-const PRESET_SEEDS = [202601, 202602, 202603, 202604];
-
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
-  const [seedIndex, setSeedIndex] = useState(0);
-  const [stressMode, setStressMode] = useState(false);
+  const [questionsPool, setQuestionsPool] = useState<'approved' | 'rejected'>('approved');
+  const [testsSubTab, setTestsSubTab] = useState<'regression' | 'unit' | 'stress' | 'lab'>(
+    'regression'
+  );
+  const [seed, setSeed] = useState(202601);
+  const [injectFaultsCount, setInjectFaultsCount] = useState(0);
+  const [targetCount, setTargetCount] = useState(10);
+  const [isBusy, setIsBusy] = useState(false);
   const [techRunTick, setTechRunTick] = useState(0);
 
-  const currentSeed = PRESET_SEEDS[seedIndex % PRESET_SEEDS.length];
+  const [stress50Report, setStress50Report] = useState<BatchAuditReport | null>(null);
+  const [multiSeedReport, setMultiSeedReport] = useState<MultiSeedStabilityReport | null>(null);
 
   const report = useMemo(
-    () => runBatchAudit(currentSeed, stressMode),
-    [currentSeed, stressMode]
+    () =>
+      runControlledBatch({
+        subject: 'ARITMETICA',
+        targetCount,
+        seed,
+        requestedMathDifficulty: 3,
+        requestedTrapDifficulty: 4,
+        maxAttempts: Math.max(targetCount * 4, 40),
+        maxStructuralPerTemplate: targetCount <= 18 ? 1 : 3,
+        injectFaultsCount,
+        allowDifficultyFlexibility: true,
+      }),
+    [seed, injectFaultsCount, targetCount]
   );
 
   const referenceCases = useMemo(() => runReferenceCasesVerification(), []);
@@ -33,20 +55,68 @@ export default function App() {
     return runTechnicalTestSuite();
   }, [techRunTick]);
 
-  const markdownReport = useMemo(
-    () => buildAuditMarkdownReport(report, referenceCases, technicalTests),
-    [report, referenceCases, technicalTests]
+  const unitTests = useMemo(() => {
+    void techRunTick;
+    return runUnitAndPropertyTests();
+  }, [techRunTick]);
+
+  const allTestsForExport = useMemo(
+    () => [...unitTests, ...technicalTests],
+    [unitTests, technicalTests]
   );
 
-  const handleNextSeed = () => {
-    setSeedIndex((prev) => (prev + 1) % PRESET_SEEDS.length);
+  const markdownReport = useMemo(
+    () =>
+      buildAuditMarkdownReport(
+        report,
+        referenceCases,
+        allTestsForExport,
+        stress50Report,
+        multiSeedReport
+      ),
+    [report, referenceCases, allTestsForExport, stress50Report, multiSeedReport]
+  );
+
+  const jsonReport = useMemo(
+    () =>
+      exportBatchToJson(
+        report,
+        referenceCases,
+        allTestsForExport,
+        stress50Report,
+        multiSeedReport
+      ),
+    [report, referenceCases, allTestsForExport, stress50Report, multiSeedReport]
+  );
+
+  const handleGenerateWithSeed = (nextSeed: number, nextFaults: number, nextTarget: number) => {
+    setIsBusy(true);
+    setSeed(nextSeed);
+    setInjectFaultsCount(nextFaults);
+    setTargetCount(nextTarget);
+    setIsBusy(false);
+  };
+
+  const handleRunStress50 = () => {
+    setIsBusy(true);
+    const result = runStress50Batch(seed + 50);
+    setStress50Report(result);
+    setIsBusy(false);
+  };
+
+  const handleRunMultiSeed = () => {
+    setIsBusy(true);
+    const seeds = Array.from({ length: 10 }, (_, i) => seed + i);
+    const result = runMultiSeedStabilitySuite(seeds);
+    setMultiSeedReport(result);
+    setIsBusy(false);
   };
 
   const navItems: Array<{ id: ActiveTab; label: string }> = [
     { id: 'overview', label: 'Resumo' },
-    { id: 'questions', label: '10 Questões' },
+    { id: 'questions', label: 'Questões' },
     { id: 'references', label: 'Referências' },
-    { id: 'technical', label: 'Testes T01–T10' },
+    { id: 'technical', label: 'Testes' },
     { id: 'export', label: 'Exportar' },
   ];
 
@@ -88,15 +158,9 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: 1 Primary CTA Button */}
+          {/* Zone 3: 1 Primary CTA Action (Open in new browser tab / Bookmark) */}
           <div className="shrink-0">
-            <button
-              type="button"
-              onClick={handleNextSeed}
-              className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Novo lote
-            </button>
+            <BrowserLaunchMenu />
           </div>
         </div>
 
@@ -125,25 +189,49 @@ export default function App() {
         {activeTab === 'overview' && (
           <OverviewSection
             report={report}
-            onSelectQuestionsTab={() => setActiveTab('questions')}
-            onToggleStressMode={() => setStressMode((s) => !s)}
-            onNextSeed={handleNextSeed}
+            stress50Report={stress50Report}
+            multiSeedReport={multiSeedReport}
+            seed={seed}
+            isBusy={isBusy}
+            onGenerateWithSeed={handleGenerateWithSeed}
+            onRunStress50={handleRunStress50}
+            onRunMultiSeed={handleRunMultiSeed}
+            onSelectQuestionsTab={(pool = 'approved') => {
+              setQuestionsPool(pool);
+              setActiveTab('questions');
+            }}
+            onSelectTestsTab={(sub = 'stress') => {
+              setTestsSubTab(sub);
+              setActiveTab('technical');
+            }}
           />
         )}
 
-        {activeTab === 'questions' && <QuestionsSection items={report.items} />}
+        {activeTab === 'questions' && (
+          <QuestionsSection
+            items={report.items}
+            rejectedArchive={report.rejectedArchive}
+            initialPool={questionsPool}
+          />
+        )}
 
         {activeTab === 'references' && <ReferencesSection cases={referenceCases} />}
 
         {activeTab === 'technical' && (
           <TechnicalTestsSection
-            tests={technicalTests}
-            onRerun={() => setTechRunTick((t) => t + 1)}
+            technicalTests={technicalTests}
+            unitTests={unitTests}
+            stress50Report={stress50Report}
+            multiSeedReport={multiSeedReport}
+            initialSubTab={testsSubTab}
+            onRerunSuites={() => setTechRunTick((t) => t + 1)}
+            onRunStress50={handleRunStress50}
+            onRunMultiSeed={handleRunMultiSeed}
           />
         )}
 
         {activeTab === 'export' && (
-          <ExportSection markdown={markdownReport} seed={currentSeed} />
+          <ExportSection markdown={markdownReport} jsonExport={jsonReport} seed={seed} />
         )}
       </main>
 
@@ -151,10 +239,10 @@ export default function App() {
       <footer className="border-t border-slate-200 bg-white mt-12">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs text-slate-500">
           <span>
-            Auditoria de Qualidade · Aritmética (Dificuldade 3/5 · Armadilhas 4/5)
+            Auditoria de Qualidade · Aritmética (Dificuldade 3/5 · Armadilhas 4/5 · 18 estruturas)
           </span>
           <span className="font-mono tabular-nums">
-            Motor racional exato (BigInt) · Seed {currentSeed}
+            Motor racional exato (BigInt) · Seed {seed}
           </span>
         </div>
       </footer>

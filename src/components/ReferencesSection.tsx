@@ -16,9 +16,9 @@ export function ReferencesSection({ cases }: ReferencesSectionProps) {
             Conferência dos 10 Casos de Referência
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-3xl">
-            Os 10 casos abaixo são resolvidos independentemente pelo motor aritmético exato para
-            calibrar o comportamento do sistema. Nenhum deles é copiado literalmente nas 10 questões
-            finais do lote auditado.
+            Os 10 casos abaixo são testes de calibração resolvidos independentemente pelo motor
+            aritmético exato (<span className="font-mono text-xs">BigInt</span>). Eles ficam
+            estritamente separados dos lotes gerados e não contam como questões inéditas.
           </p>
         </div>
         <div className="flex items-center gap-2 text-sm font-semibold shrink-0">
