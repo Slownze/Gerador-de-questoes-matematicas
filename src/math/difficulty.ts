@@ -24,6 +24,41 @@ import { DifficultyFactorScores, DifficultyRubricResult, MathQuestion } from './
  *  13..16 -> 4 (Difícil)
  *  17..20 -> 5 (Avançada)
  */
+export interface DifficultyDimensionSpec {
+  key: keyof Omit<DifficultyFactorScores, 'rawTotal'>;
+  label: string;
+  maxPoints: number;
+  description: string;
+}
+
+export const MATH_DIFFICULTY_RUBRIC_SPEC: {
+  scale: { min: 1; max: 5 };
+  maxRawScore: 20;
+  nature: 'heuristic_structural_estimate';
+  dimensions: readonly DifficultyDimensionSpec[];
+  thresholds: ReadonlyArray<{ level: 1 | 2 | 3 | 4 | 5; name: string; minRaw: number; maxRaw: number }>;
+} = {
+  scale: { min: 1, max: 5 },
+  maxRawScore: 20,
+  nature: 'heuristic_structural_estimate',
+  dimensions: [
+    { key: 'stepsScore', label: 'Etapas algorítmicas', maxPoints: 4, description: 'Quantidade e encadeamento de etapas reais de resolução.' },
+    { key: 'operationsVarietyScore', label: 'Variedade de operações', maxPoints: 3, description: 'Famílias distintas de operações aritméticas combinadas.' },
+    { key: 'conceptCombinationScore', label: 'Combinação conceitual', maxPoints: 3, description: 'Síntese de múltiplos conceitos e restrições de domínio.' },
+    { key: 'abstractionScore', label: 'Abstração e modelagem', maxPoints: 3, description: 'Invariantes, mudança de base, classes modulares e representação simbólica.' },
+    { key: 'numericComplexityScore', label: 'Complexidade numérica', maxPoints: 2, description: 'Magnitude dos parâmetros, denominadores distintos, sinais negativos e dízimas.' },
+    { key: 'conditionInterpretationScore', label: 'Interpretação de condições', maxPoints: 3, description: 'Restrições contextuais, intervalos, mudança de fase ou taxa composta.' },
+    { key: 'operationalRiskScore', label: 'Risco operacional', maxPoints: 2, description: 'Exposição a erros de precedência, sinal, módulo, resto euclidiano ou arredondamento.' },
+  ],
+  thresholds: [
+    { level: 1, name: 'Elementar', minRaw: 0, maxRaw: 4 },
+    { level: 2, name: 'Básica', minRaw: 5, maxRaw: 8 },
+    { level: 3, name: 'Intermediária', minRaw: 9, maxRaw: 12 },
+    { level: 4, name: 'Difícil', minRaw: 13, maxRaw: 16 },
+    { level: 5, name: 'Avançada', minRaw: 17, maxRaw: 20 },
+  ],
+};
+
 export function evaluateMathDifficultyRubric(question: MathQuestion): DifficultyRubricResult {
   const s = question.spec;
   const paramValues = Object.values(question.parameters).filter(

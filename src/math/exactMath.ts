@@ -487,10 +487,11 @@ export function parseOptionValue(text: string): ParsedOptionValue | null {
     return { rational: val, unit: 'ratio', raw: text };
   }
 
-  const brl = /^([+-])?\s*R\$\s*(\d+(?:[.,]\d+)?)$/i.exec(s);
+  const brl = /^([+-])?\s*R\$\s*(\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?)$/i.exec(s);
   if (brl) {
     const sign = brl[1] === '-' ? -1 : 1;
-    const val = Rational.fromDecimalString(brl[2]);
+    const rawNum = brl[2].includes(',') ? brl[2].replace(/\./g, '') : brl[2];
+    const val = Rational.fromDecimalString(rawNum);
     return { rational: sign < 0 ? val.neg() : val, unit: 'BRL', raw: text };
   }
 

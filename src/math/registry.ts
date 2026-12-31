@@ -406,3 +406,81 @@ export function getArithmeticCoverageMatrix(): ArithmeticCoverageMatrix {
   };
 }
 
+export interface DifficultySupportCheck {
+  supported: boolean;
+  requestedMathDifficulty: number;
+  requestedTrapDifficulty: number;
+  allowDifficultyFlexibility: boolean;
+  exactMatchingTemplates: TemplateDescriptor[];
+  eligibleTemplates: TemplateDescriptor[];
+  maxDistinctStructures: number;
+  reason: string | null;
+}
+
+/**
+ * Checks whether the implemented Arithmetic catalog genuinely supports a requested
+ * (mathDifficulty, trapDifficulty) pair.
+ *
+ * Anti-silent-substitution policy:
+ *  - Unsupported target levels (zero native templates matching the exact requested pair)
+ *    are ALWAYS rejected, even if `allowDifficultyFlexibility` is true.
+ *  - Strict mode (`allowDifficultyFlexibility: false`, default) returns ONLY templates
+ *    matching the exact requested math and trap difficulty.
+ *  - Explicit flexible mode (`allowDifficultyFlexibility: true`) only expands to ±1 math
+ *    difficulty neighbors when the requested target itself already has native support.
+ */
+export function checkDifficultySupport(
+  requestedMathDifficulty: number,
+  requestedTrapDifficulty: number,
+  allowDifficultyFlexibility = false
+): DifficultySupportCheck {
+  const exactMatchingTemplates = ARITHMETIC_TEMPLATE_CATALOG.filter(
+    (t) =>
+      t.supportedMathDifficulties.includes(requestedMathDifficulty) &&
+      t.supportedTrapDifficulties.includes(requestedTrapDifficulty)
+  );
+
+  if (exactMatchingTemplates.length === 0) {
+    const cov = getArithmeticCoverageMatrix();
+    const supportedMathDesc = ([1, 2, 3, 4, 5] as const)
+      .filter((l) => cov.mathDifficultyCounts[l] > 0)
+      .map((l) => `${l}/5 (${cov.mathDifficultyCounts[l]} moldes)`)
+      .join(', ');
+    const supportedTrapDesc = ([0, 1, 2, 3, 4, 5] as const)
+      .filter((l) => cov.trapDifficultyCounts[l] > 0)
+      .map((l) => `${l}/5 (${cov.trapDifficultyCounts[l]} moldes)`)
+      .join(', ');
+
+    return {
+      supported: false,
+      requestedMathDifficulty,
+      requestedTrapDifficulty,
+      allowDifficultyFlexibility,
+      exactMatchingTemplates: [],
+      eligibleTemplates: [],
+      maxDistinctStructures: 0,
+      reason: `Nível sem cobertura no catálogo atual de Aritmética: solicitado Matemática ${requestedMathDifficulty}/5 com Armadilhas ${requestedTrapDifficulty}/5. Cobertura disponível: Matemática ${supportedMathDesc}; Armadilhas ${supportedTrapDesc}. Nenhuma substituição silenciosa foi realizada.`,
+    };
+  }
+
+  const eligibleTemplates = allowDifficultyFlexibility
+    ? ARITHMETIC_TEMPLATE_CATALOG.filter(
+        (t) =>
+          t.supportedMathDifficulties.some((m) => Math.abs(m - requestedMathDifficulty) <= 1) &&
+          t.supportedTrapDifficulties.includes(requestedTrapDifficulty)
+      )
+    : exactMatchingTemplates;
+
+  return {
+    supported: true,
+    requestedMathDifficulty,
+    requestedTrapDifficulty,
+    allowDifficultyFlexibility,
+    exactMatchingTemplates,
+    eligibleTemplates,
+    maxDistinctStructures: eligibleTemplates.length,
+    reason: null,
+  };
+}
+
+

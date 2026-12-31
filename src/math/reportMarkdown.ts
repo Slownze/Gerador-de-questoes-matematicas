@@ -207,6 +207,9 @@ export function buildAuditMarkdownReport(
   lines.push(`- **Assunto:** ${report.config.subject}`);
   lines.push(`- **Dificuldade matemática solicitada:** ${report.config.mathDifficultyTarget}`);
   lines.push(`- **Dificuldade de armadilha solicitada:** ${report.config.trapDifficultyTarget}`);
+  lines.push(
+    `- **Política de dificuldade e cobertura:** ${report.config.allowDifficultyFlexibility ? 'Flexibilidade explícita (±1)' : 'Modo estrito (sem substituição silenciosa)'} · ${report.config.eligibleTemplateCount} moldes elegíveis`
+  );
   lines.push(`- **Quantidade solicitada:** ${report.config.targetCount} questões`);
   lines.push(`- **Semente determinística:** ${report.seed}`);
   lines.push(`- **Configuração válida:** ${report.configValid ? 'Sim' : `Não (${report.configError})`}`);

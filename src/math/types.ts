@@ -310,10 +310,52 @@ export interface ValidationIssue {
   message: string;
 }
 
+export interface StatementIntegrityCheck {
+  id: string;
+  label: string;
+  passed: boolean;
+  expected: string;
+  observed: string;
+}
+
+export interface StatementIntegrityResult {
+  verified: boolean;
+  specKind: ProblemSpec['kind'];
+  checks: StatementIntegrityCheck[];
+  issues: ValidationIssue[];
+  summary: string;
+}
+
+export interface DistractorVerificationEntry {
+  letter: 'A' | 'B' | 'C' | 'D';
+  errorCode: string;
+  optionText: string;
+  modelVerified: boolean;
+  routeExecutable: boolean;
+  routeMatchesOption: boolean;
+  diagnosisGrounded: boolean;
+  distinctFromCorrect: boolean;
+  computedModelValue: string;
+  computedRouteValue: string;
+  pedagogicalSummary: string;
+  passed: boolean;
+  issues: string[];
+}
+
+export interface DistractorAuditSummary {
+  allVerified: boolean;
+  verifiedCount: number;
+  totalDistractors: number;
+  entries: DistractorVerificationEntry[];
+  issues: ValidationIssue[];
+  summary: string;
+}
+
 export interface ValidationStepResult {
   stage:
     | 'A_INDEPENDENT_MATH'
     | 'B_DOMAIN_PARAMS'
+    | 'B2_STATEMENT_SPEC_INTEGRITY'
     | 'C_DISTRACTORS'
     | 'D_TRAP_PROOF'
     | 'E_DIFFICULTY_RUBRIC'
@@ -332,6 +374,8 @@ export interface QuestionAuditResult {
   independentAnswer: string;
   independentExactRational: string;
   independentTrace: string;
+  statementIntegrity: StatementIntegrityResult;
+  distractorAudit: DistractorAuditSummary;
   difficultyEvaluation: DifficultyRubricResult;
   trapValidation: TrapValidationResult;
   rubric: RubricBreakdown;
@@ -442,6 +486,8 @@ export interface BatchAuditReport {
     maxStructuralPerTemplate: number;
     injectFaultsCount: number;
     faultAttemptNumbers?: number[];
+    allowDifficultyFlexibility: boolean;
+    eligibleTemplateCount: number;
   };
   items: QuestionAuditResult[];
   rejectedArchive: QuestionAuditResult[];

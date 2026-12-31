@@ -24,7 +24,13 @@ interface OverviewSectionProps {
   activeJob: ActiveJobState | null;
   jobStatus: JobStatusNotice | null;
   onCancelJob: () => void;
-  onGenerateWithSeed: (nextSeed: number, injectFaults: number, targetCount: number) => void;
+  onGenerateWithSeed: (
+    nextSeed: number,
+    injectFaults: number,
+    targetCount: number,
+    requestedMathDifficulty?: number,
+    requestedTrapDifficulty?: number
+  ) => void;
   onRunStress50: () => void;
   onRunMultiSeed: () => void;
   onSelectQuestionsTab: (initialFilter?: 'approved' | 'rejected') => void;
@@ -98,18 +104,59 @@ export function OverviewSection({
   const handleApplySeed = () => {
     const next = parseSeedInput();
     setSeedInput(String(next));
-    onGenerateWithSeed(next, config.injectFaultsCount, 10);
+    onGenerateWithSeed(
+      next,
+      config.injectFaultsCount,
+      config.targetCount,
+      config.requestedMathDifficulty,
+      config.requestedTrapDifficulty
+    );
   };
 
   const handleNextSeed = () => {
     const next = seed + 1;
     setSeedInput(String(next));
-    onGenerateWithSeed(next, config.injectFaultsCount, 10);
+    onGenerateWithSeed(
+      next,
+      config.injectFaultsCount,
+      config.targetCount,
+      config.requestedMathDifficulty,
+      config.requestedTrapDifficulty
+    );
   };
 
   const handleToggleFaultInjection = () => {
-    const nextFaults = config.injectFaultsCount > 0 ? 0 : 3;
-    onGenerateWithSeed(parseSeedInput(), nextFaults, 10);
+    const nextFaults = config.injectFaultsCount > 0 ? 0 : Math.min(3, config.targetCount);
+    onGenerateWithSeed(
+      parseSeedInput(),
+      nextFaults,
+      config.targetCount,
+      config.requestedMathDifficulty,
+      config.requestedTrapDifficulty
+    );
+  };
+
+  const handleChangeMathDifficulty = (nextLevel: number) => {
+    const supportedCount = catalogCoverage.mathDifficultyCounts[nextLevel as 1 | 2 | 3 | 4 | 5] ?? 0;
+    const nextTarget = supportedCount > 0 ? Math.min(10, supportedCount) : config.targetCount;
+    const nextFaults = Math.min(config.injectFaultsCount, nextTarget);
+    onGenerateWithSeed(
+      parseSeedInput(),
+      nextFaults,
+      nextTarget,
+      nextLevel,
+      config.requestedTrapDifficulty
+    );
+  };
+
+  const handleChangeTrapDifficulty = (nextTrap: number) => {
+    onGenerateWithSeed(
+      parseSeedInput(),
+      config.injectFaultsCount,
+      config.targetCount,
+      config.requestedMathDifficulty,
+      nextTrap
+    );
   };
 
   const scalabilityBadge =
@@ -137,6 +184,11 @@ export function OverviewSection({
               <span>Matemática {config.mathDifficultyTarget}</span>
               <span aria-hidden="true">·</span>
               <span>Armadilhas {config.trapDifficultyTarget}</span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {config.allowDifficultyFlexibility ? 'Flexível ±1' : 'Modo estrito'} (
+                {config.eligibleTemplateCount} moldes)
+              </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">Seed {report.seed}</span>
               <span aria-hidden="true">·</span>
@@ -206,7 +258,7 @@ export function OverviewSection({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-slate-200 bg-white text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
             >
               <Play className="w-3 h-3" aria-hidden="true" />
-              Gerar 10q
+              Gerar {config.targetCount}q
             </button>
             <button
               type="button"
@@ -217,6 +269,44 @@ export function OverviewSection({
               <RefreshCw className="w-3 h-3" aria-hidden="true" />
               Próxima seed
             </button>
+            <label htmlFor="math-diff-select" className="text-xs font-semibold text-slate-600 ml-1">
+              Mat.:
+            </label>
+            <select
+              id="math-diff-select"
+              value={config.requestedMathDifficulty}
+              disabled={isBusy}
+              onChange={(e) => handleChangeMathDifficulty(Number(e.target.value))}
+              className="px-2 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-md text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/30 focus:border-[#1D4ED8] disabled:opacity-50"
+            >
+              {([1, 2, 3, 4, 5] as const).map((lvl) => {
+                const count = catalogCoverage.mathDifficultyCounts[lvl];
+                return (
+                  <option key={lvl} value={lvl} disabled={count === 0}>
+                    {count > 0 ? `${lvl}/5 (${count} moldes)` : `${lvl}/5 — sem cobertura`}
+                  </option>
+                );
+              })}
+            </select>
+            <label htmlFor="trap-diff-select" className="text-xs font-semibold text-slate-600">
+              Arm.:
+            </label>
+            <select
+              id="trap-diff-select"
+              value={config.requestedTrapDifficulty}
+              disabled={isBusy}
+              onChange={(e) => handleChangeTrapDifficulty(Number(e.target.value))}
+              className="px-2 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-md text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/30 focus:border-[#1D4ED8] disabled:opacity-50"
+            >
+              {([0, 1, 2, 3, 4, 5] as const).map((lvl) => {
+                const count = catalogCoverage.trapDifficultyCounts[lvl];
+                return (
+                  <option key={lvl} value={lvl} disabled={count === 0}>
+                    {count > 0 ? `${lvl}/5 (${count} moldes)` : `${lvl}/5 — sem cobertura`}
+                  </option>
+                );
+              })}
+            </select>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -728,10 +818,16 @@ export function OverviewSection({
               <p>
                 Matemática: {catalogCoverage.mathDifficultyCounts[3]} moldes em 3/5 e{' '}
                 {catalogCoverage.mathDifficultyCounts[4]} em 4/5 (níveis{' '}
-                {catalogCoverage.unsupportedMathLevels.join(', ')} não suportados). Armadilhas:{' '}
-                {catalogCoverage.trapDifficultyCounts[4]} moldes em sutileza estrutural 4/5 (níveis{' '}
-                {catalogCoverage.unsupportedTrapLevels.join(', ')} não suportados; sutileza
-                cognitiva empírica não medida).
+                {catalogCoverage.unsupportedMathLevels.join(', ')} bloqueados por ausência de
+                cobertura). Armadilhas: {catalogCoverage.trapDifficultyCounts[4]} moldes em sutileza
+                estrutural 4/5 (níveis {catalogCoverage.unsupportedTrapLevels.join(', ')} bloqueados;
+                sutileza cognitiva empírica não medida). Política ativa:{' '}
+                <span className="font-semibold text-slate-700">
+                  {config.allowDifficultyFlexibility
+                    ? 'Flexibilidade explícita (±1)'
+                    : 'Modo estrito (zero substituição silenciosa)'}
+                </span>
+                .
               </p>
             </div>
           </div>

@@ -3,7 +3,8 @@ import {
   BatchProgressEvent,
   runControlledBatchAsync,
 } from './asyncRunner';
-import { evaluateMathDifficultyRubric } from './difficulty';
+import { MATH_DIFFICULTY_RUBRIC_SPEC, evaluateMathDifficultyRubric } from './difficulty';
+import { evaluateErrorRouteExpression } from './distractorValidator';
 import {
   MathDomainError,
   Rational,
@@ -16,7 +17,12 @@ import {
   parseOptionValue,
 } from './exactMath';
 import { ALL_ARITHMETIC_TEMPLATES, buildQuestionFromTemplate } from './generator';
-import { getArithmeticCoverageMatrix, getTemplateDescriptor } from './registry';
+import { getSignedTempSpace, getTemplateParameterSpaceStats } from './parameterSpaces';
+import {
+  checkDifficultySupport,
+  getArithmeticCoverageMatrix,
+  getTemplateDescriptor,
+} from './registry';
 import {
   buildAuditMarkdownReport,
   exportBatchToJson,
@@ -36,6 +42,7 @@ import {
   detectStatementAmbiguity,
   independentSolve,
   runControlledBatch,
+  runMultiSeedStabilitySuite,
   runStress50Batch,
   validateBatchMetricInvariants,
   validateSingleQuestion,
@@ -1864,6 +1871,1288 @@ export function runTechnicalTestSuite(): TechnicalTestResult[] {
       observedOutput: `10q: ${b10.similarity.uniqueInstancesCount}/${b10.similarity.distinctStructuresCount}/${b10.similarity.distinctProceduresCount}/${b10.similarity.distinctConceptsCount} | 50q: ${b50.similarity.uniqueInstancesCount}/${b50.similarity.distinctStructuresCount}/${b50.similarity.distinctProceduresCount}/${b50.similarity.distinctConceptsCount}`,
       passed,
       verificationNote: 'Torna visível a diferença entre variação de parâmetros e diversidade estrutural/procedimental.',
+    });
+  }
+
+  // T43 — Fase 1 (Mutação): enunciado sem relação, troca cruzada entre moldes e número alterado no enunciado
+  {
+    const samples = ALL_ARITHMETIC_TEMPLATES.map((tplId, idx) =>
+      buildQuestionFromTemplate({
+        templateId: tplId,
+        id: `Q-F1-T43-${idx}`,
+        seedUsed: 4300 + idx,
+        rng: createSeededRng(4300 + idx),
+      })
+    );
+    let unrelatedRejected = 0;
+    let swappedRejected = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const q = samples[i];
+      const rUnrelated = validateSingleQuestion({
+        ...q,
+        statement:
+          'Qual é a capital administrativa da França considerando a geografia europeia contemporânea?',
+      });
+      if (!rUnrelated.approved && !rUnrelated.statementIntegrity.verified) unrelatedRejected++;
+
+      const other = samples[(i + 1) % samples.length];
+      const rSwap = validateSingleQuestion({ ...q, statement: other.statement });
+      if (!rSwap.approved && !rSwap.statementIntegrity.verified) swappedRejected++;
+    }
+
+    const revQ = samples.find((q) => q.templateId === 'TPL_PCT_REVERSE_RECOVERY')!;
+    const numMut = validateSingleQuestion({
+      ...revQ,
+      statement: revQ.statement.replace(/\d+%/, '99%'),
+    });
+    const numMutRejected =
+      !numMut.approved &&
+      !numMut.statementIntegrity.verified &&
+      numMut.issues.some((i) => i.code === 'ENUNCIADO_OPERACAO_INCOMPATIVEL' || i.code === 'ENUNCIADO_DIVERGE_MODELO');
+
+    const passed =
+      unrelatedRejected === samples.length &&
+      swappedRejected === samples.length &&
+      numMutRejected;
+    results.push({
+      id: 'T43',
+      suite: 'integration',
+      title: 'Fase 1: bloqueio de enunciado sem relação, trocado ou com número adulterado',
+      objective:
+        'Garantir que o validador rejeita enunciados desconectados do spec, trocados entre moldes ou com número alterado sem alterar o spec.',
+      executedInput: '18 enunciados sem relação + 18 trocas cruzadas entre moldes + desconto alterado para 99% em TPL_PCT_REVERSE_RECOVERY',
+      observedOutput: `Sem relação rejeitados: ${unrelatedRejected}/${samples.length} | Trocas cruzadas rejeitadas: ${swappedRejected}/${samples.length} | Número adulterado rejeitado: ${numMutRejected ? 'Sim' : 'Não'} (nota=${numMut.rubric.total}/100)`,
+      passed,
+      verificationNote: 'Estágio B2 extrai números e expressões diretamente do enunciado e confronta com spec.',
+    });
+  }
+
+  // T44 — Fase 1 (Mutação): troca de operação, sinal, sentido e pergunta-alvo no enunciado
+  {
+    const byTpl = new Map(
+      ALL_ARITHMETIC_TEMPLATES.map((tplId, idx) => [
+        tplId,
+        buildQuestionFromTemplate({
+          templateId: tplId,
+          id: `Q-F1-T44-${idx}`,
+          seedUsed: 4400 + idx,
+          rng: createSeededRng(4400 + idx),
+        }),
+      ])
+    );
+    const opMutations: Array<[string, MathQuestion]> = [
+      [
+        'desconto->acréscimo',
+        {
+          ...byTpl.get('TPL_PCT_REVERSE_RECOVERY')!,
+          statement: byTpl.get('TPL_PCT_REVERSE_RECOVERY')!.statement.replace('desconto', 'acréscimo'),
+        },
+      ],
+      [
+        'aumento->redução',
+        {
+          ...byTpl.get('TPL_PCT_CHAIN')!,
+          statement: byTpl.get('TPL_PCT_CHAIN')!.statement.replace('um aumento de', 'uma redução de'),
+        },
+      ],
+      [
+        'sinal_potência',
+        {
+          ...byTpl.get('TPL_SIGNED_POWERS')!,
+          statement: byTpl.get('TPL_SIGNED_POWERS')!.statement.replace(': −', ': (−'),
+        },
+      ],
+      [
+        'sinal_módulo_externo',
+        {
+          ...byTpl.get('TPL_ABS_NESTED')!,
+          statement: byTpl.get('TPL_ABS_NESTED')!.statement.replace(': −|', ': +|'),
+        },
+      ],
+      [
+        'sinal_radical',
+        {
+          ...byTpl.get('TPL_RADICAL_SUM_TRAP')!,
+          statement: byTpl.get('TPL_RADICAL_SUM_TRAP')!.statement.replace(') − √(', ') + √('),
+        },
+      ],
+      [
+        'sinal_temperatura',
+        {
+          ...byTpl.get('TPL_SIGNED_TEMP_DELTA')!,
+          statement: byTpl.get('TPL_SIGNED_TEMP_DELTA')!.statement.replace('de −', 'de +'),
+        },
+      ],
+      [
+        'sinal_modular',
+        {
+          ...byTpl.get('TPL_MODULAR_NEG')!,
+          statement: byTpl.get('TPL_MODULAR_NEG')!.statement.replace('n − ', 'n + '),
+        },
+      ],
+      [
+        'somado->subtraído',
+        {
+          ...byTpl.get('TPL_DIVISIBILITY_DIGIT')!,
+          statement: byTpl.get('TPL_DIVISIBILITY_DIGIT')!.statement.replace('somado', 'subtraído'),
+        },
+      ],
+      [
+        'adicionados->removidos',
+        {
+          ...byTpl.get('TPL_RATIO_SHIFT')!,
+          statement: byTpl.get('TPL_RATIO_SHIFT')!.statement.replace('adicionados', 'removidos'),
+        },
+      ],
+      [
+        'reforço->retirada',
+        {
+          ...byTpl.get('TPL_INVERSE_PROP_WORK')!,
+          statement: byTpl
+            .get('TPL_INVERSE_PROP_WORK')!
+            .statement.replace('entraram em operação mais', 'foram retiradas'),
+        },
+      ],
+      [
+        'itens_por_kit->quantos_kits',
+        {
+          ...byTpl.get('TPL_GCD_KITS')!,
+          statement: byTpl
+            .get('TPL_GCD_KITS')!
+            .statement.replace(/Quantos itens.*\?/, 'Quantos kits idênticos serão formados?'),
+        },
+      ],
+      [
+        'descartar->adicionar',
+        {
+          ...byTpl.get('TPL_MEAN_REMOVAL')!,
+          statement: byTpl.get('TPL_MEAN_REMOVAL')!.statement.replace('descartar', 'adicionar'),
+        },
+      ],
+      [
+        'sobram->faltam',
+        {
+          ...byTpl.get('TPL_LCM_REMAINDER')!,
+          statement: byTpl.get('TPL_LCM_REMAINDER')!.statement.replace(/sobram/g, 'faltam'),
+        },
+      ],
+      [
+        'arredondamento_omitido',
+        {
+          ...byTpl.get('TPL_DECIMAL_ROUNDING')!,
+          statement: byTpl.get('TPL_DECIMAL_ROUNDING')!.statement.replace(/Arredonde.*$/, ''),
+        },
+      ],
+    ];
+    const escaped: string[] = [];
+    for (const [label, mutated] of opMutations) {
+      const r = validateSingleQuestion(mutated);
+      if (r.approved || r.statementIntegrity.verified) escaped.push(label);
+    }
+    const passed = escaped.length === 0;
+    results.push({
+      id: 'T44',
+      suite: 'integration',
+      title: 'Fase 1: bloqueio de mutações de operação, sinal, sentido e pergunta-alvo',
+      objective:
+        'Garantir que trocas semânticas/operacionais no enunciado (sinais, direções, grandezas pedidas, regras) reprovam a questão.',
+      executedInput: `${opMutations.length} mutações cirúrgicas em 14 moldes distintos`,
+      observedOutput: `Rejeitadas: ${opMutations.length - escaped.length}/${opMutations.length}${escaped.length ? ` | Escaparam: ${escaped.join(', ')}` : ' (zero escapes)'}`,
+      passed,
+      verificationNote: 'Valida operações, sinais, unidades e pergunta-alvo diretamente a partir do texto apresentado ao aluno.',
+    });
+  }
+
+  // T45 — Fase 1 (Mutação): inconsistência em stepByStep, mathRepresentation, parameters, spec e unidade das opções
+  {
+    const revQ = buildQuestionFromTemplate({
+      templateId: 'TPL_PCT_REVERSE_RECOVERY',
+      id: 'Q-F1-T45-REV',
+      seedUsed: 4501,
+      rng: createSeededRng(4501),
+    });
+    const speedQ = buildQuestionFromTemplate({
+      templateId: 'TPL_AVG_SPEED_UNEQUAL',
+      id: 'Q-F1-T45-SPD',
+      seedUsed: 4502,
+      rng: createSeededRng(4502),
+    });
+    const chainQ = buildQuestionFromTemplate({
+      templateId: 'TPL_PCT_CHAIN',
+      id: 'Q-F1-T45-CHN',
+      seedUsed: 4503,
+      rng: createSeededRng(4503),
+    });
+
+    const wrongFinalStep = [...revQ.stepByStep];
+    wrongFinalStep[wrongFinalStep.length - 1] = 'Em porcentagem: 999%.';
+
+    const checks: Array<[string, ReturnType<typeof validateSingleQuestion>]> = [
+      ['stepByStep_conclusao_errada', validateSingleQuestion({ ...revQ, stepByStep: wrongFinalStep })],
+      [
+        'stepByStep_generico_sem_params',
+        validateSingleQuestion({
+          ...revQ,
+          stepByStep: ['Efetue o cálculo genérico.', `Em porcentagem: ${revQ.correctAnswer}.`],
+        }),
+      ],
+      ['mathRepresentation_adulterada', validateSingleQuestion({ ...revQ, mathRepresentation: 'x% = 999 / 1' })],
+      [
+        'parameters_dessincronizado',
+        validateSingleQuestion({ ...chainQ, parameters: { ...chainQ.parameters, pct1: 99 } }),
+      ],
+      [
+        'spec_alterado_sem_enunciado',
+        validateSingleQuestion({
+          ...revQ,
+          spec: { kind: 'pct_reverse_recovery', initialPrice: 999, discountPct: 50 },
+        }),
+      ],
+      [
+        'unidade_divergente_em_distrator',
+        validateSingleQuestion({
+          ...speedQ,
+          options: speedQ.options.map((o) =>
+            !o.isCorrect && o.errorCode === 'ERR-VEL-ARITMETICA'
+              ? { ...o, text: o.text.replace('km/h', 'km') }
+              : o
+          ),
+        }),
+      ],
+    ];
+
+    const escaped = checks.filter(([, r]) => r.approved || r.statementIntegrity.verified).map(([k]) => k);
+    const passed = escaped.length === 0;
+    results.push({
+      id: 'T45',
+      suite: 'integration',
+      title: 'Fase 1: bloqueio de divergências em stepByStep, mathRepresentation, parameters, spec e unidades',
+      objective:
+        'Confirmar rejeição crítica quando resolução, representação matemática, metadados, spec ou unidades das alternativas divergem.',
+      executedInput: `${checks.length} mutações estruturais (stepByStep errado/genérico, mathRepresentation, parameters, spec, unidade)`,
+      observedOutput: `Rejeitadas: ${checks.length - escaped.length}/${checks.length}${escaped.length ? ` | Escaparam: ${escaped.join(', ')}` : ' (zero escapes)'}`,
+      passed,
+      verificationNote: 'Fecha brechas entre metadados internos, resolução exibida e alternativas apresentadas.',
+    });
+  }
+
+  // T46 — Fase 1 (Regressão positiva): 0 falsos positivos nos 18 moldes genuínos (180 instâncias)
+  {
+    let totalChecked = 0;
+    let totalVerified = 0;
+    const failedTpls: string[] = [];
+    for (let t = 0; t < ALL_ARITHMETIC_TEMPLATES.length; t++) {
+      const tplId = ALL_ARITHMETIC_TEMPLATES[t];
+      for (let s = 1; s <= 10; s++) {
+        totalChecked++;
+        const q = buildQuestionFromTemplate({
+          templateId: tplId,
+          id: `Q-F1-T46-${t}-${s}`,
+          seedUsed: 4600 + t * 20 + s,
+          rng: createSeededRng(4600 + t * 20 + s),
+        });
+        const audit = validateSingleQuestion(q);
+        if (audit.statementIntegrity.verified) {
+          totalVerified++;
+        } else {
+          failedTpls.push(`${tplId}(s=${s}): ${audit.statementIntegrity.summary}`);
+        }
+      }
+    }
+    const passed = totalVerified === totalChecked;
+    results.push({
+      id: 'T46',
+      suite: 'property',
+      title: 'Fase 1: zero falsos positivos de integridade nos 18 moldes (180 instâncias)',
+      objective:
+        'Confirmar que todas as instâncias genuínas geradas pelos 18 moldes passam na verificação enunciado ↔ modelo.',
+      executedInput: '18 moldes × 10 sementes = 180 instâncias genuínas',
+      observedOutput: `Integridade verificada: ${totalVerified}/${totalChecked}${failedTpls.length ? ` | Falhas: ${failedTpls.slice(0, 2).join(' ; ')}` : ''}`,
+      passed,
+      verificationNote: 'Garante alta especificidade do validador de integridade sem bloquear questões válidas.',
+    });
+  }
+
+  // T47 — Fase 2 (Mutação): distrator secundário com valor adulterado, código desconhecido ou código duplicado
+  {
+    let totalMut = 0;
+    const escaped: string[] = [];
+    for (let t = 0; t < ALL_ARITHMETIC_TEMPLATES.length; t++) {
+      const tplId = ALL_ARITHMETIC_TEMPLATES[t];
+      const base = buildQuestionFromTemplate({
+        templateId: tplId,
+        id: `Q-F2-T47-${t}`,
+        seedUsed: 4700 + t * 13,
+        rng: createSeededRng(4700 + t * 13),
+      });
+      const dIdxs = base.options
+        .map((o, i) => ({ o, i }))
+        .filter((x) => !x.o.isCorrect)
+        .map((x) => x.i);
+      const secIdx = dIdxs[1];
+
+      const variants: Array<[string, MathQuestion]> = [
+        [
+          `valor:${tplId}`,
+          {
+            ...base,
+            options: base.options.map((o, i) => (i === secIdx ? { ...o, text: '999999' } : o)),
+          },
+        ],
+        [
+          `codigo_desconhecido:${tplId}`,
+          {
+            ...base,
+            options: base.options.map((o, i) =>
+              i === secIdx ? { ...o, errorCode: 'ERR-MODELO-INEXISTENTE' } : o
+            ),
+          },
+        ],
+        [
+          `codigo_duplicado:${tplId}`,
+          {
+            ...base,
+            options: base.options.map((o, i) =>
+              i === secIdx ? { ...o, errorCode: base.options[dIdxs[0]].errorCode } : o
+            ),
+          },
+        ],
+      ];
+
+      for (const [label, mutated] of variants) {
+        totalMut++;
+        const audit = validateSingleQuestion(mutated);
+        if (audit.approved || audit.distractorAudit.allVerified) {
+          escaped.push(label);
+        }
+      }
+    }
+    const passed = escaped.length === 0;
+    results.push({
+      id: 'T47',
+      suite: 'integration',
+      title: 'Fase 2: bloqueio de valor arbitrário, código desconhecido e código duplicado em distratores secundários',
+      objective:
+        'Garantir que TODOS os distratores (não apenas a armadilha principal) sejam comprovados por modelo de erro executável.',
+      executedInput: `18 moldes × 3 mutações no distrator secundário = ${totalMut} casos`,
+      observedOutput: `Rejeitados: ${totalMut - escaped.length}/${totalMut}${escaped.length ? ` | Escaparam: ${escaped.slice(0, 3).join(', ')}` : ' (zero escapes)'}`,
+      passed,
+      verificationNote: 'Impede distratores inventados, desalinhados com spec ou com errorCode repetido.',
+    });
+  }
+
+  // T48 — Fase 2 (Mutação): simulatedErrorRoute incorreta, desconectada ou não executável
+  {
+    let totalMut = 0;
+    const escaped: string[] = [];
+    for (let t = 0; t < ALL_ARITHMETIC_TEMPLATES.length; t++) {
+      const tplId = ALL_ARITHMETIC_TEMPLATES[t];
+      const base = buildQuestionFromTemplate({
+        templateId: tplId,
+        id: `Q-F2-T48-${t}`,
+        seedUsed: 4800 + t * 17,
+        rng: createSeededRng(4800 + t * 17),
+      });
+      const dIdxs = base.options
+        .map((o, i) => ({ o, i }))
+        .filter((x) => !x.o.isCorrect)
+        .map((x) => x.i);
+      const secIdx = dIdxs[1];
+
+      const variants: Array<[string, MathQuestion]> = [
+        [
+          `rota_errada:${tplId}`,
+          {
+            ...base,
+            options: base.options.map((o, i) =>
+              i === secIdx ? { ...o, simulatedErrorRoute: '777 + 13' } : o
+            ),
+          },
+        ],
+        [
+          `rota_desconectada:${tplId}`,
+          {
+            ...base,
+            options: base.options.map((o, i) =>
+              i === secIdx ? { ...o, simulatedErrorRoute: '1 + 1' } : o
+            ),
+          },
+        ],
+        [
+          `rota_nao_executavel:${tplId}`,
+          {
+            ...base,
+            options: base.options.map((o, i) =>
+              i === secIdx ? { ...o, simulatedErrorRoute: 'chute aleatorio sem formula' } : o
+            ),
+          },
+        ],
+      ];
+
+      for (const [label, mutated] of variants) {
+        totalMut++;
+        const audit = validateSingleQuestion(mutated);
+        if (audit.approved || audit.distractorAudit.allVerified) {
+          escaped.push(label);
+        }
+      }
+    }
+    const passed = escaped.length === 0;
+    results.push({
+      id: 'T48',
+      suite: 'integration',
+      title: 'Fase 2: bloqueio de simulatedErrorRoute incorreta, desconectada ou não executável',
+      objective:
+        'Comprovar execução independente da rota de erro de cada distrator com rejeição de fórmulas erradas, desconectadas ou texto livre.',
+      executedInput: `18 moldes × 3 mutações de rota = ${totalMut} casos`,
+      observedOutput: `Rejeitados: ${totalMut - escaped.length}/${totalMut}${escaped.length ? ` | Escaparam: ${escaped.slice(0, 3).join(', ')}` : ' (zero escapes)'}`,
+      passed,
+      verificationNote: 'Exige rota simbolicamente executável, numericamente exata e ancorada nos parâmetros do problema.',
+    });
+  }
+
+  // T49 — Fase 2 (Mutação): diagnóstico pedagógico incompatível com o erro conceitual em distrator secundário
+  {
+    let totalMut = 0;
+    const escaped: string[] = [];
+    for (let t = 0; t < ALL_ARITHMETIC_TEMPLATES.length; t++) {
+      const tplId = ALL_ARITHMETIC_TEMPLATES[t];
+      const base = buildQuestionFromTemplate({
+        templateId: tplId,
+        id: `Q-F2-T49-${t}`,
+        seedUsed: 4900 + t * 19,
+        rng: createSeededRng(4900 + t * 19),
+      });
+      const dIdxs = base.options
+        .map((o, i) => ({ o, i }))
+        .filter((x) => !x.o.isCorrect)
+        .map((x) => x.i);
+      const secIdx = dIdxs[1];
+
+      const mutated: MathQuestion = {
+        ...base,
+        options: base.options.map((o, i) =>
+          i === secIdx
+            ? {
+                ...o,
+                errorDiagnosis:
+                  'Somou os raios de dois círculos arbitrários sem relação com o problema.',
+              }
+            : o
+        ),
+      };
+      totalMut++;
+      const audit = validateSingleQuestion(mutated);
+      if (audit.approved || audit.distractorAudit.allVerified) {
+        escaped.push(tplId);
+      }
+    }
+    const passed = escaped.length === 0;
+    results.push({
+      id: 'T49',
+      suite: 'integration',
+      title: 'Fase 2: bloqueio de diagnóstico pedagógico incompatível em todos os 18 moldes',
+      objective:
+        'Confirmar que diagnósticos desconectados do erro conceitual registrado falham na auditoria de distratores.',
+      executedInput: `18 moldes × 1 diagnóstico adulterado no distrator secundário = ${totalMut} casos`,
+      observedOutput: `Rejeitados: ${totalMut - escaped.length}/${totalMut}${escaped.length ? ` | Escaparam: ${escaped.join(', ')}` : ' (zero escapes)'}`,
+      passed,
+      verificationNote: 'Verifica aderência semântica de errorDiagnosis aos 54 modelos conceituais catalogados.',
+    });
+  }
+
+  // T50 — Fase 2 (Regressão positiva + avaliador de rotas): 540 distratores genuínos verificados (0 falsos positivos)
+  {
+    let totalQuestions = 0;
+    let totalDistractorsVerified = 0;
+    let totalDistractors = 0;
+    const failedCases: string[] = [];
+
+    for (let t = 0; t < ALL_ARITHMETIC_TEMPLATES.length; t++) {
+      const tplId = ALL_ARITHMETIC_TEMPLATES[t];
+      for (let s = 1; s <= 10; s++) {
+        totalQuestions++;
+        const q = buildQuestionFromTemplate({
+          templateId: tplId,
+          id: `Q-F2-T50-${t}-${s}`,
+          seedUsed: 5000 + t * 23 + s,
+          rng: createSeededRng(5000 + t * 23 + s),
+        });
+        const audit = validateSingleQuestion(q);
+        totalDistractors += audit.distractorAudit.totalDistractors;
+        totalDistractorsVerified += audit.distractorAudit.verifiedCount;
+        if (!audit.distractorAudit.allVerified) {
+          failedCases.push(`${tplId}(s=${s}): ${audit.distractorAudit.summary}`);
+        }
+      }
+    }
+
+    const exprChecksOk =
+      evaluateErrorRouteExpression('MMC(9,12)').value.toFractionString() === '36' &&
+      evaluateErrorRouteExpression('MDC(36, 48)').value.toFractionString() === '12' &&
+      evaluateErrorRouteExpression('(-17) mod 5').value.toFractionString() === '3' &&
+      evaluateErrorRouteExpression('truncar(100 / 3, 2)').value.toFractionString() === '3333/100' &&
+      evaluateErrorRouteExpression('arredondar(100 / 3, 2)').value.toFractionString() === '3333/100' &&
+      evaluateErrorRouteExpression('arredondar(2 / 3, 2)').value.toFractionString() === '67/100' &&
+      evaluateErrorRouteExpression('√(144)').value.toFractionString() === '12' &&
+      evaluateErrorRouteExpression('5,5 + 2,25').value.toFractionString() === '31/4';
+
+    const passed =
+      totalDistractors === totalQuestions * 3 &&
+      totalDistractorsVerified === totalDistractors &&
+      failedCases.length === 0 &&
+      exprChecksOk;
+
+    results.push({
+      id: 'T50',
+      suite: 'property',
+      title: 'Fase 2: comprovação executável de 540 distratores genuínos e avaliador de rotas',
+      objective:
+        'Garantir 0 falsos positivos nos 18 moldes (180 questões / 540 distratores) e exatidão do avaliador determinístico de rotas.',
+      executedInput: '18 moldes × 10 sementes (540 distratores) + 8 expressões exatas (MMC, MDC, mod, truncar, arredondar, √, decimais PT-BR)',
+      observedOutput: `Distratores verificados: ${totalDistractorsVerified}/${totalDistractors} | Avaliador de rotas: ${exprChecksOk ? 'OK (8/8)' : 'FALHOU'}${failedCases.length ? ` | Falhas: ${failedCases[0]}` : ''}`,
+      passed,
+      verificationNote: 'Confirma execução integral em BigInt Rational sem falsos positivos em instâncias válidas.',
+    });
+  }
+
+  // T51 — Fase 3: bloqueio explícito de níveis sem cobertura (zero substituição silenciosa)
+  {
+    const unsupportedConfigs: Array<{ label: string; math: number; trap: number; flex: boolean }> = [
+      { label: 'mat=1,arm=4,estrito', math: 1, trap: 4, flex: false },
+      { label: 'mat=2,arm=4,estrito', math: 2, trap: 4, flex: false },
+      { label: 'mat=2,arm=4,flex', math: 2, trap: 4, flex: true },
+      { label: 'mat=5,arm=4,estrito', math: 5, trap: 4, flex: false },
+      { label: 'mat=5,arm=4,flex', math: 5, trap: 4, flex: true },
+      { label: 'mat=3,arm=0,estrito', math: 3, trap: 0, flex: false },
+      { label: 'mat=3,arm=2,flex', math: 3, trap: 2, flex: true },
+      { label: 'mat=3,arm=5,flex', math: 3, trap: 5, flex: true },
+    ];
+    const leaked: string[] = [];
+    for (const c of unsupportedConfigs) {
+      const rep = runControlledBatch({
+        targetCount: 5,
+        seed: 5100,
+        requestedMathDifficulty: c.math,
+        requestedTrapDifficulty: c.trap,
+        allowDifficultyFlexibility: c.flex,
+      });
+      const blockedCleanly =
+        !rep.configValid &&
+        rep.configError !== null &&
+        rep.configError.includes('sem cobertura') &&
+        !rep.summary.batchApproved &&
+        rep.summary.totalAttempts === 0 &&
+        rep.summary.approvedCount === 0 &&
+        rep.invariantChecks.every((inv) => inv.passed);
+      if (!blockedCleanly) leaked.push(c.label);
+    }
+    const passed = leaked.length === 0;
+    results.push({
+      id: 'T51',
+      suite: 'batch',
+      title: 'Fase 3: bloqueio imediato de níveis sem cobertura (sem substituição silenciosa)',
+      objective:
+        'Confirmar que solicitar Matemática 1/2/5 ou Armadilha 0/1/2/3/5 falha explicitamente com 0 tentativas, mesmo com flexibilidade ativada.',
+      executedInput: `${unsupportedConfigs.length} combinações sem cobertura (estrito e flexível)`,
+      observedOutput: `Bloqueadas explicitamente: ${unsupportedConfigs.length - leaked.length}/${unsupportedConfigs.length}${leaked.length ? ` | Vazaram: ${leaked.join(', ')}` : ' (0 tentativas desperdiçadas)'}`,
+      passed,
+      verificationNote: 'Elimina substituição silenciosa de níveis não suportados por questões de 3/5.',
+    });
+  }
+
+  // T52 — Fase 3: modo estrito 3/5 e 4/5 sem infiltração + bloqueio por capacidade estrutural
+  {
+    const strict3 = runControlledBatch({
+      targetCount: 10,
+      seed: 5201,
+      requestedMathDifficulty: 3,
+      requestedTrapDifficulty: 4,
+      maxStructuralPerTemplate: 1,
+      allowDifficultyFlexibility: false,
+    });
+    const strict4 = runControlledBatch({
+      targetCount: 2,
+      seed: 5202,
+      requestedMathDifficulty: 4,
+      requestedTrapDifficulty: 4,
+      maxStructuralPerTemplate: 1,
+      allowDifficultyFlexibility: false,
+    });
+    const overCap4 = runControlledBatch({
+      targetCount: 10,
+      seed: 5203,
+      requestedMathDifficulty: 4,
+      requestedTrapDifficulty: 4,
+      maxStructuralPerTemplate: 1,
+      allowDifficultyFlexibility: false,
+    });
+
+    const all3Exact =
+      strict3.summary.batchApproved &&
+      strict3.items.length === 10 &&
+      strict3.config.eligibleTemplateCount === 16 &&
+      strict3.items.every(
+        (it) =>
+          it.difficultyEvaluation.estimated === 3 &&
+          it.trapValidation.estimatedSubtlety === 4
+      );
+    const all4Exact =
+      strict4.summary.batchApproved &&
+      strict4.items.length === 2 &&
+      strict4.config.eligibleTemplateCount === 2 &&
+      strict4.items.every(
+        (it) =>
+          it.difficultyEvaluation.estimated === 4 &&
+          it.trapValidation.estimatedSubtlety === 4
+      );
+    const overCapBlocked =
+      !overCap4.configValid &&
+      (overCap4.configError ?? '').includes('Capacidade estrutural insuficiente') &&
+      overCap4.summary.totalAttempts === 0 &&
+      !overCap4.summary.batchApproved;
+
+    const passed = all3Exact && all4Exact && overCapBlocked;
+    results.push({
+      id: 'T52',
+      suite: 'batch',
+      title: 'Fase 3: aderência estrita em 3/5 (16 moldes) e 4/5 (2 moldes) e teto de capacidade',
+      objective:
+        'Garantir que lotes estritos 3/5 e 4/5 só usam moldes compatíveis e bloqueiam pedidos acima da capacidade estrutural.',
+      executedInput: 'Lote 10q em 3/5 + lote 2q em 4/5 + pedido excedente 10q em 4/5 (teto 1/molde)',
+      observedOutput: `Estrito 3/5: ${all3Exact ? '10/10 exatos (16 eleg.)' : 'FALHOU'} | Estrito 4/5: ${all4Exact ? '2/2 exatos (2 eleg.)' : 'FALHOU'} | Excesso 10q em 4/5 bloqueado: ${overCapBlocked ? 'Sim' : 'Não'}`,
+      passed,
+      verificationNote: 'Filtra a fila de moldes antes da geração e impede infiltração de níveis vizinhos no modo padrão.',
+    });
+  }
+
+  // T53 — Fase 3: rejeição crítica de divergência na sutileza de armadilha
+  {
+    const qBase = buildQuestionFromTemplate({
+      templateId: 'TPL_PCT_CHAIN',
+      id: 'Q-F3-T53',
+      seedUsed: 5301,
+      requestedMathDifficulty: 3,
+      requestedTrapDifficulty: 2,
+      rng: createSeededRng(5301),
+    });
+    const strictAudit = validateSingleQuestion(qBase, {
+      strictDifficultyMatch: true,
+      strictTrapProof: true,
+    });
+    const flexLargeGapAudit = validateSingleQuestion(qBase, {
+      strictDifficultyMatch: false,
+      strictTrapProof: true,
+    });
+    const hasCriticalStrict = strictAudit.issues.some(
+      (i) => i.code === 'SUTILEZA_ARMADILHA_DIVERGENTE' && i.severity === 'critical'
+    );
+    const hasCriticalLargeGap = flexLargeGapAudit.issues.some(
+      (i) => i.code === 'SUTILEZA_ARMADILHA_DIVERGENTE' && i.severity === 'critical'
+    );
+    const passed =
+      !strictAudit.approved &&
+      !flexLargeGapAudit.approved &&
+      hasCriticalStrict &&
+      hasCriticalLargeGap;
+    results.push({
+      id: 'T53',
+      suite: 'integration',
+      title: 'Fase 3: rejeição crítica quando sutileza da armadilha diverge do solicitado',
+      objective:
+        'Fechar a brecha que aprovava divergência de sutileza (solicitado 2/5 vs. validado 4/5) como mero aviso.',
+      executedInput: 'TPL_PCT_CHAIN com requestedTrapDifficulty=2 (validado 4/5) em modo estrito e flexível',
+      observedOutput: `Estrito aprovado=${strictAudit.approved} (crítico=${hasCriticalStrict}) | Flexível Δ≥2 aprovado=${flexLargeGapAudit.approved} (crítico=${hasCriticalLargeGap})`,
+      passed,
+      verificationNote: 'Alinha rigor da sutileza de armadilha ao rigor da rubrica de dificuldade matemática.',
+    });
+  }
+
+  // T54 — Fase 3: especificação fechada da rubrica (0..20) e invariância ao rótulo solicitado
+  {
+    const sumWeights = MATH_DIFFICULTY_RUBRIC_SPEC.dimensions.reduce(
+      (acc, d) => acc + d.maxPoints,
+      0
+    );
+    let thresholdsContiguous =
+      MATH_DIFFICULTY_RUBRIC_SPEC.thresholds.length === 5 &&
+      MATH_DIFFICULTY_RUBRIC_SPEC.thresholds[0].minRaw === 0 &&
+      MATH_DIFFICULTY_RUBRIC_SPEC.thresholds[4].maxRaw === 20;
+    for (let i = 1; i < MATH_DIFFICULTY_RUBRIC_SPEC.thresholds.length; i++) {
+      if (
+        MATH_DIFFICULTY_RUBRIC_SPEC.thresholds[i].minRaw !==
+        MATH_DIFFICULTY_RUBRIC_SPEC.thresholds[i - 1].maxRaw + 1
+      ) {
+        thresholdsContiguous = false;
+      }
+    }
+
+    const base = buildQuestionFromTemplate({
+      templateId: 'TPL_SIGNED_POWERS',
+      id: 'Q-F3-T54',
+      seedUsed: 5401,
+      rng: createSeededRng(5401),
+    });
+    const estimatesAcrossRequests = [1, 2, 3, 4, 5].map(
+      (req) => evaluateMathDifficultyRubric({ ...base, requestedMathDifficulty: req }).estimated
+    );
+    const invariantToLabel = estimatesAcrossRequests.every((e) => e === 4);
+    const covCheck3 = checkDifficultySupport(3, 4, false);
+    const covCheck4 = checkDifficultySupport(4, 4, false);
+    const covCheck1 = checkDifficultySupport(1, 4, false);
+
+    const passed =
+      sumWeights === 20 &&
+      thresholdsContiguous &&
+      invariantToLabel &&
+      covCheck3.supported &&
+      covCheck3.maxDistinctStructures === 16 &&
+      covCheck4.supported &&
+      covCheck4.maxDistinctStructures === 2 &&
+      !covCheck1.supported;
+
+    results.push({
+      id: 'T54',
+      suite: 'property',
+      title: 'Fase 3: integridade da rubrica (7 dimensões = 20 pts) e independência do rótulo solicitado',
+      objective:
+        'Verificar que os pesos somam 20, os limiares particionam 0..20 sem lacunas e a estimativa não copia requestedMathDifficulty.',
+      executedInput: 'MATH_DIFFICULTY_RUBRIC_SPEC + TPL_SIGNED_POWERS avaliado com requestedMathDifficulty=1..5 + checkDifficultySupport',
+      observedOutput: `Pesos=${sumWeights}/20 | Limiares contíguos=${thresholdsContiguous} | Estimativas p/ req 1..5=[${estimatesAcrossRequests.join(',')}] | Cobertura 3/5=${covCheck3.maxDistinctStructures}, 4/5=${covCheck4.maxDistinctStructures}, 1/5=0`,
+      passed,
+      verificationNote: 'Comprova rubrica estrutural heurística objetiva, inspecionável e não circular.',
+    });
+  }
+
+  // T55 — Fase 4: expansão real de cardinalidade parametrizada (4.000 tentativas por molde)
+  {
+    const stats = getTemplateParameterSpaceStats();
+    let totalObserved = 0;
+    let multiparamMin = Number.POSITIVE_INFINITY;
+    let reverseObserved = 0;
+    const underTarget: string[] = [];
+
+    for (let t = 0; t < ALL_ARITHMETIC_TEMPLATES.length; t++) {
+      const tplId = ALL_ARITHMETIC_TEMPLATES[t];
+      const desc = getTemplateDescriptor(tplId);
+      const rng = createSeededRng(55000 + t * 97);
+      const seen = new Set<string>();
+      for (let i = 0; i < 4000; i++) {
+        const q = buildQuestionFromTemplate({
+          templateId: tplId,
+          id: `Q-F4-T55-${t}-${i}`,
+          seedUsed: 55000 + i,
+          requestedMathDifficulty: desc.supportedMathDifficulties[0],
+          requestedTrapDifficulty: desc.supportedTrapDifficulties[0],
+          rng,
+        });
+        seen.add(buildExactInstanceKey(q));
+      }
+      totalObserved += seen.size;
+      if (tplId === 'TPL_PCT_REVERSE_RECOVERY') {
+        reverseObserved = seen.size;
+        if (seen.size < 10) underTarget.push(`${tplId}=${seen.size}`);
+      } else {
+        if (seen.size < multiparamMin) multiparamMin = seen.size;
+        if (seen.size < 200) underTarget.push(`${tplId}=${seen.size}`);
+      }
+    }
+
+    const catalogTotal = stats.reduce((acc, s) => acc + s.uniqueMathInstances, 0);
+    const passed =
+      underTarget.length === 0 &&
+      multiparamMin >= 200 &&
+      reverseObserved >= 10 &&
+      totalObserved >= 6500;
+
+    results.push({
+      id: 'T55',
+      suite: 'property',
+      title: 'Fase 4: expansão de cardinalidade parametrizada (4.000 tentativas por molde)',
+      objective:
+        'Comprovar aumento real de instâncias matemáticas únicas (via buildExactInstanceKey, sem cosmética) nos 18 moldes.',
+      executedInput: '18 moldes × 4.000 tentativas = 72.000 gerações medidas por chave matemática exata',
+      observedOutput: `Instâncias únicas observadas=${totalObserved} (espaço=${catalogTotal}) | Mín. nos 17 multiparamétricos=${multiparamMin} | Reverse Recovery (teto 1D)=${reverseObserved}${underTarget.length ? ` | Abaixo: ${underTarget.join(', ')}` : ''}`,
+      passed,
+      verificationNote: 'Antes da Fase 4: 147 instâncias totais (5–10 em 17 moldes). TPL_PCT_REVERSE_RECOVERY mantém preço inicial fora da chave.',
+    });
+  }
+
+  // T56 — Fase 4: aprovação estrita 100% sobre amostragem massiva nos espaços expandidos
+  {
+    let checked = 0;
+    let failed = 0;
+    const samplePerTpl = 60;
+    const firstFailures: string[] = [];
+
+    for (let t = 0; t < ALL_ARITHMETIC_TEMPLATES.length; t++) {
+      const tplId = ALL_ARITHMETIC_TEMPLATES[t];
+      const desc = getTemplateDescriptor(tplId);
+      const rng = createSeededRng(56000 + t * 137);
+      for (let i = 0; i < samplePerTpl; i++) {
+        checked++;
+        const q = buildQuestionFromTemplate({
+          templateId: tplId,
+          id: `Q-F4-T56-${t}-${i}`,
+          seedUsed: 56000 + t * 1000 + i,
+          requestedMathDifficulty: desc.supportedMathDifficulties[0],
+          requestedTrapDifficulty: desc.supportedTrapDifficulties[0],
+          rng,
+        });
+        const audit = validateSingleQuestion(q, {
+          strictDifficultyMatch: true,
+          strictTrapProof: true,
+        });
+        if (!audit.approved) {
+          failed++;
+          if (firstFailures.length < 3) {
+            const codes = audit.issues
+              .filter((iss) => iss.severity === 'critical')
+              .map((iss) => iss.code)
+              .join('+');
+            firstFailures.push(`${tplId}#${i}(${codes})`);
+          }
+        }
+      }
+    }
+
+    const passed = failed === 0 && checked === ALL_ARITHMETIC_TEMPLATES.length * samplePerTpl;
+    results.push({
+      id: 'T56',
+      suite: 'property',
+      title: 'Fase 4: 100% de aprovação estrita em 1.080 questões (3.240 distratores) dos espaços expandidos',
+      objective:
+        'Garantir zero regressões de matemática exata, integridade do enunciado, distratores executáveis e dificuldade após expansão.',
+      executedInput: `18 moldes × ${samplePerTpl} amostras = ${checked} questões em modo estrito (A–F)`,
+      observedOutput: `Aprovadas: ${checked - failed}/${checked} (${failed} falhas)${firstFailures.length ? ` | Ex.: ${firstFailures.join(', ')}` : ''}`,
+      passed,
+      verificationNote: 'Valida matemática independente, enunciado↔spec, 3 distratores executáveis por item e preservação exata do nível.',
+    });
+  }
+
+  // T57 — Fase 4: redução de duplicatas exatas entre sementes distintas (10 × 10 = 100 questões)
+  {
+    const multi = runMultiSeedStabilitySuite();
+    const passed =
+      multi.totalQuestionsApproved === multi.totalQuestionsRequested &&
+      multi.totalQuestionsRequested === 100 &&
+      multi.deterministicReproducibilityPassed &&
+      multi.crossSeedExactDuplicates <= 5;
+
+    results.push({
+      id: 'T57',
+      suite: 'batch',
+      title: 'Fase 4: baixa colisão exata entre sementes distintas (10 sementes × 10 questões)',
+      objective:
+        'Confirmar que a expansão parametrizada reduz drasticamente repetições exatas entre execuções independentes.',
+      executedInput: 'runMultiSeedStabilitySuite() com 10 sementes independentes × 10 questões = 100 questões',
+      observedOutput: `Aprovadas=${multi.totalQuestionsApproved}/${multi.totalQuestionsRequested} | Duplicatas exatas entre sementes=${multi.crossSeedExactDuplicates} | Reprodutibilidade=${multi.deterministicReproducibilityPassed ? 'OK' : 'FALHOU'}`,
+      passed,
+      verificationNote: 'Com espaços de 257–450 instâncias por molde, colisões inter-sementes caem para ≤ 5 em 100 questões.',
+    });
+  }
+
+  // T58 — Fase 6 (Mutação adversarial): troca coordenada de gabarito, trapSpec falso, opções incompletas e domínio degenerado
+  {
+    const base = buildQuestionFromTemplate({
+      templateId: 'TPL_PCT_CHAIN',
+      id: 'Q-F6-T58-BASE',
+      seedUsed: 5801,
+      rng: createSeededRng(5801),
+    });
+    const wrongOpt = base.options.find((o) => !o.isCorrect)!;
+    const swappedKeyQuestion: MathQuestion = {
+      ...base,
+      correctAnswer: wrongOpt.text,
+      options: base.options.map((o) => ({
+        ...o,
+        isCorrect: o.letter === wrongOpt.letter,
+      })),
+    };
+
+    const fakeTrapToCorrect: MathQuestion = {
+      ...base,
+      trapSpec: {
+        ...base.trapSpec,
+        expectedWrongValue: base.correctAnswer,
+      },
+    };
+
+    const missingOption: MathQuestion = {
+      ...base,
+      options: base.options.slice(0, 3),
+    };
+
+    const duplicateLetter: MathQuestion = {
+      ...base,
+      options: base.options.map((o, idx) => (idx === 1 ? { ...o, letter: base.options[0].letter } : o)),
+    };
+
+    const revBase = buildQuestionFromTemplate({
+      templateId: 'TPL_PCT_REVERSE_RECOVERY',
+      id: 'Q-F6-T58-REV',
+      seedUsed: 5802,
+      rng: createSeededRng(5802),
+    });
+    const divZeroSpec: MathQuestion = {
+      ...revBase,
+      parameters: { ...revBase.parameters, discountPct: 100 },
+      spec: { kind: 'pct_reverse_recovery', initialPrice: 400, discountPct: 100 },
+    };
+
+    const speedBase = buildQuestionFromTemplate({
+      templateId: 'TPL_AVG_SPEED_UNEQUAL',
+      id: 'Q-F6-T58-SPD',
+      seedUsed: 5803,
+      rng: createSeededRng(5803),
+    });
+    const zeroSpeedSpec: MathQuestion = {
+      ...speedBase,
+      spec: { kind: 'avg_speed_unequal', dist1: 60, speed1: 0, dist2: 120, speed2: 60 },
+    };
+
+    const lcmBase = buildQuestionFromTemplate({
+      templateId: 'TPL_LCM_REMAINDER',
+      id: 'Q-F6-T58-LCM',
+      seedUsed: 5804,
+      rng: createSeededRng(5804),
+    });
+    const invertedBoundsSpec: MathQuestion = {
+      ...lcmBase,
+      spec: { kind: 'lcm_common_remainder', d1: 12, d2: 18, rem: 5, minBound: 200, maxBound: 100 },
+    };
+
+    const cases: Array<[string, ReturnType<typeof validateSingleQuestion>]> = [
+      ['gabarito_trocado_coordenado', validateSingleQuestion(swappedKeyQuestion)],
+      ['trap_apontando_para_correta', validateSingleQuestion(fakeTrapToCorrect)],
+      ['apenas_3_alternativas', validateSingleQuestion(missingOption)],
+      ['letra_duplicada', validateSingleQuestion(duplicateLetter)],
+      ['desconto_100_div_zero', validateSingleQuestion(divZeroSpec)],
+      ['velocidade_zero', validateSingleQuestion(zeroSpeedSpec)],
+      ['intervalo_mmc_invertido', validateSingleQuestion(invertedBoundsSpec)],
+    ];
+
+    const escaped = cases.filter(([, r]) => r.approved).map(([name]) => name);
+    const passed = escaped.length === 0;
+    results.push({
+      id: 'T58',
+      suite: 'integration',
+      title: 'Fase 6 (Mutação): bloqueio de gabarito adulterado, trapSpec falso, opções corrompidas e domínio degenerado',
+      objective:
+        'Testar mutações adversariais coordenadas que mantêm consistência superficial interna mas violam a matemática ou a estrutura.',
+      executedInput: `${cases.length} mutações adversariais (troca coordenada de gabarito, trapSpec=correta, 3 opções, letra duplicada, 3 domínios degenerados)`,
+      observedOutput: `Bloqueadas: ${cases.length - escaped.length}/${cases.length}${escaped.length ? ` | Escaparam: ${escaped.join(', ')}` : ' (zero escapes)'}`,
+      passed,
+      verificationNote: 'Confirma defesa independente em A, B, B2, C e D contra adulterações coordenadas.',
+    });
+  }
+
+  // T59 — Fase 6 (Propriedades): invariantes algébricos exatos em Rational, AST e aritmética modular (300 casos)
+  {
+    const rng = createSeededRng(59001);
+    let checks = 0;
+    let failures = 0;
+
+    // 100 distributivity + additive/multiplicative inverse checks on Rational
+    for (let i = 0; i < 100; i++) {
+      const a = new Rational(randInt(rng, -40, 40) || 3, randInt(rng, 1, 29));
+      const b = new Rational(randInt(rng, -40, 40) || -5, randInt(rng, 1, 29));
+      const c = new Rational(randInt(rng, -40, 40) || 7, randInt(rng, 1, 29));
+      checks += 3;
+      if (!a.mul(b.add(c)).equals(a.mul(b).add(a.mul(c)))) failures++;
+      if (!a.add(a.neg()).equals(new Rational(0))) failures++;
+      if (!a.mul(new Rational(1).div(a)).equals(new Rational(1))) failures++;
+    }
+
+    // 100 AST precedence & absolute-value symmetry checks
+    for (let i = 0; i < 100; i++) {
+      const base = randInt(rng, 2, 12);
+      const x = randInt(rng, -30, 30);
+      const y = randInt(rng, -30, 30);
+      checks += 2;
+      const negPow = evaluateExactExpression(`-${base}^2`);
+      const parenPow = evaluateExactExpression(`(-${base})^2`);
+      if (!negPow.equals(new Rational(-(base * base))) || !parenPow.equals(new Rational(base * base))) {
+        failures++;
+      }
+      const absXY = evaluateExactExpression(`|(${x}) - (${y})|`);
+      const absYX = evaluateExactExpression(`|(${y}) - (${x})|`);
+      if (!absXY.equals(absYX) || absXY.num < 0n) failures++;
+    }
+
+    // 100 Euclidean mod + exact decimal round-trip checks
+    for (let i = 0; i < 100; i++) {
+      const n = randInt(rng, -500, 500);
+      const d = randInt(rng, 2, 37);
+      const r = euclideanMod(n, d);
+      checks += 2;
+      if (!(r >= 0 && r < d && (n - r) % d === 0)) failures++;
+      const pow2 = 2 ** randInt(rng, 0, 3);
+      const pow5 = 5 ** randInt(rng, 0, 2);
+      const term = new Rational(randInt(rng, -250, 250), pow2 * pow5);
+      const reparsed = Rational.fromDecimalString(term.toDecimalPT(6, false));
+      if (!term.equals(reparsed)) failures++;
+    }
+
+    const passed = failures === 0 && checks === 700;
+    results.push({
+      id: 'T59',
+      suite: 'property',
+      title: 'Fase 6 (Propriedades): 700 verificações algébricas exatas (distributividade, inversos, AST, módulo e decimal)',
+      objective:
+        'Comprovar invariantes matemáticos fundamentais sob geração determinística ampla sem erros de ponto flutuante.',
+      executedInput: '300 instâncias × leis algébricas (distributividade, inverso, -a² vs (-a)², |x-y|=|y-x|, mod euclidiano, decimal exato)',
+      observedOutput: `Invariantes satisfeitos: ${checks - failures}/${checks} (${failures} falhas)`,
+      passed,
+      verificationNote: 'Testa propriedades universais sobre o núcleo aritmético BigInt e o avaliador AST.',
+    });
+  }
+
+  // T60 — Fase 6 (Metamórfico): relações metamórficas em 7 famílias matemáticas no solver independente
+  {
+    const checks: Array<[string, boolean]> = [];
+
+    // 1. Scale invariance on pct_reverse_recovery (initialPrice * k does not change %)
+    const rev1 = independentSolve({ kind: 'pct_reverse_recovery', initialPrice: 200, discountPct: 20 });
+    const rev2 = independentSolve({ kind: 'pct_reverse_recovery', initialPrice: 1400, discountPct: 20 });
+    checks.push(['pct_reverse_invariancia_preco', rev1.canonicalRational.equals(rev2.canonicalRational)]);
+
+    // 2. Linear homogeneity on frac_remainder_total (remainingUnits * 3 => total * 3)
+    const fr1 = independentSolve({ kind: 'frac_remainder_total', num1: 2, den1: 5, num2: 1, den2: 3, remainingUnits: 36, unitLabel: 'páginas' });
+    const fr3 = independentSolve({ kind: 'frac_remainder_total', num1: 2, den1: 5, num2: 1, den2: 3, remainingUnits: 108, unitLabel: 'páginas' });
+    checks.push(['frac_remainder_homogeneidade_3x', fr3.canonicalRational.equals(fr1.canonicalRational.mul(new Rational(3)))]);
+
+    // 3. Linear homogeneity on ratio_shift_add_second (totalInitial * 4 => added * 4)
+    const rs1 = independentSolve({ kind: 'ratio_shift_add_second', totalInitial: 60, r1A: 2, r1B: 3, r2A: 1, r2B: 2 });
+    const rs4 = independentSolve({ kind: 'ratio_shift_add_second', totalInitial: 240, r1A: 2, r1B: 3, r2A: 1, r2B: 2 });
+    checks.push(['ratio_shift_homogeneidade_4x', rs4.canonicalRational.equals(rs1.canonicalRational.mul(new Rational(4)))]);
+
+    // 4. Scale invariance on distance & homogeneity on speed in avg_speed_unequal
+    const sp1 = independentSolve({ kind: 'avg_speed_unequal', dist1: 30, speed1: 15, dist2: 90, speed2: 30 });
+    const spDist2 = independentSolve({ kind: 'avg_speed_unequal', dist1: 60, speed1: 15, dist2: 180, speed2: 30 });
+    const spVel2 = independentSolve({ kind: 'avg_speed_unequal', dist1: 30, speed1: 30, dist2: 90, speed2: 60 });
+    checks.push(['avg_speed_invariancia_dist_2x', spDist2.canonicalRational.equals(sp1.canonicalRational)]);
+    checks.push(['avg_speed_homogeneidade_vel_2x', spVel2.canonicalRational.equals(sp1.canonicalRational.mul(new Rational(2)))]);
+
+    // 5. Translation equivariance on weighted_mean (+3 in both means => +3 in result)
+    const wm1 = independentSolve({ kind: 'weighted_mean', n1: 12, mean1Num: 6, mean1Den: 1, n2: 18, mean2Num: 8, mean2Den: 1 });
+    const wmShift = independentSolve({ kind: 'weighted_mean', n1: 12, mean1Num: 9, mean1Den: 1, n2: 18, mean2Num: 11, mean2Den: 1 });
+    checks.push(['weighted_mean_translacao_+3', wmShift.canonicalRational.equals(wm1.canonicalRational.add(new Rational(3)))]);
+
+    // 6. Translation equivariance on mean_removal (+5 in meanInitial & removedValue => +5 in result)
+    const mr1 = independentSolve({ kind: 'mean_removal', countInitial: 8, meanInitial: 20, removedValue: 41 });
+    const mrShift = independentSolve({ kind: 'mean_removal', countInitial: 8, meanInitial: 25, removedValue: 46 });
+    checks.push(['mean_removal_translacao_+5', mrShift.canonicalRational.equals(mr1.canonicalRational.add(new Rational(5)))]);
+
+    // 7. Commutativity on gcd_kits, lcm_common_remainder, divisibility_min_addition
+    const gcdA = independentSolve({ kind: 'gcd_kits_items_per_kit', qty1: 84, qty2: 126 });
+    const gcdB = independentSolve({ kind: 'gcd_kits_items_per_kit', qty1: 126, qty2: 84 });
+    const lcmA = independentSolve({ kind: 'lcm_common_remainder', d1: 12, d2: 18, rem: 5, minBound: 100, maxBound: 140 });
+    const lcmB = independentSolve({ kind: 'lcm_common_remainder', d1: 18, d2: 12, rem: 5, minBound: 100, maxBound: 140 });
+    const divA = independentSolve({ kind: 'divisibility_min_addition', baseNumber: 145, div1: 6, div2: 8 });
+    const divB = independentSolve({ kind: 'divisibility_min_addition', baseNumber: 145, div1: 8, div2: 6 });
+    checks.push(['comutatividade_gcd_lcm_div', gcdA.canonicalRational.equals(gcdB.canonicalRational) && lcmA.canonicalRational.equals(lcmB.canonicalRational) && divA.canonicalRational.equals(divB.canonicalRational)]);
+
+    const failedNames = checks.filter(([, ok]) => !ok).map(([n]) => n);
+    const passed = failedNames.length === 0;
+    results.push({
+      id: 'T60',
+      suite: 'property',
+      title: 'Fase 6 (Metamórfico): invariância de escala, homogeneidade, translação e comutatividade em 7 famílias',
+      objective:
+        'Verificar que transformações matemáticas conhecidas nas entradas produzem transformações exatas previsíveis no solver independente.',
+      executedInput: `${checks.length} relações metamórficas em 7 famílias (escala, homogeneidade, translação, comutatividade)`,
+      observedOutput: `Relações válidas: ${checks.length - failedNames.length}/${checks.length}${failedNames.length ? ` | Falharam: ${failedNames.join(', ')}` : ''}`,
+      passed,
+      verificationNote: 'Testa coerência estrutural do solver sem depender apenas de casos fixos hardcoded.',
+    });
+  }
+
+  // T61 — Fase 6 (Fronteiras): arredondamento half-up em empates, parser PT-BR/erros, AST limites e bordas de lote
+  {
+    const checks: Array<[string, boolean]> = [];
+
+    // Exact half-up ties
+    checks.push(['half_up_0.005', new Rational(5, 1000).toDecimalPT(2, false) === '0,01']);
+    checks.push(['half_up_2.345', new Rational(2345, 1000).toDecimalPT(2, false) === '2,35']);
+    checks.push(['half_up_-2.345', new Rational(-2345, 1000).toDecimalPT(2, false) === '−2,35']);
+    checks.push(['half_up_9.995_carry', new Rational(9995, 1000).toDecimalPT(2, false) === '10,00']);
+
+    // parseOptionValue boundary formats including PT-BR thousands separator & rejections
+    const pBrlThou = parseOptionValue('R$ 1.234,50');
+    const pNegUni = parseOptionValue('−12');
+    const pPctNeg = parseOptionValue('Redução de 12,5%');
+    const pDivZero = parseOptionValue('1/0');
+    const pGarbage = parseOptionValue('abc_invalido');
+    checks.push(['parse_brl_milhar', pBrlThou !== null && pBrlThou.unit === 'BRL' && pBrlThou.rational.equals(new Rational(2469, 2))]);
+    checks.push(['parse_unicode_minus', pNegUni !== null && pNegUni.rational.equals(new Rational(-12))]);
+    checks.push(['parse_pct_reducao', pPctNeg !== null && pPctNeg.rational.equals(new Rational(-1, 8))]);
+    checks.push(['parse_rejeita_invalidos', pDivZero === null && pGarbage === null]);
+
+    // AST boundary & error rejections
+    checks.push(['ast_nested_abs', evaluateExactExpression('|-|3 - 10||').equals(new Rational(7))]);
+    let divZeroThrew = false;
+    let unbalancedThrew = false;
+    try {
+      evaluateExactExpression('10 / (5 - 5)');
+    } catch (e) {
+      if (e instanceof MathDomainError) divZeroThrew = true;
+    }
+    try {
+      evaluateExactExpression('(2 + 3');
+    } catch (e) {
+      if (e instanceof MathDomainError) unbalancedThrew = true;
+    }
+    checks.push(['ast_rejeita_div0_e_paren', divZeroThrew && unbalancedThrew]);
+
+    // Batch capacity boundaries: min=1, exact full 3/5 capacity=16, over-capacity=17 blocked
+    const minBatch = runControlledBatch({
+      subject: 'ARITMETICA',
+      targetCount: 1,
+      seed: 61001,
+      maxAttempts: 5,
+      requestedMathDifficulty: 3,
+      requestedTrapDifficulty: 4,
+      allowDifficultyFlexibility: false,
+    });
+    const fullCap16 = runControlledBatch({
+      subject: 'ARITMETICA',
+      targetCount: 16,
+      seed: 61002,
+      maxAttempts: 40,
+      maxStructuralPerTemplate: 1,
+      requestedMathDifficulty: 3,
+      requestedTrapDifficulty: 4,
+      allowDifficultyFlexibility: false,
+    });
+    const overCap17 = runControlledBatch({
+      subject: 'ARITMETICA',
+      targetCount: 17,
+      seed: 61003,
+      maxAttempts: 40,
+      maxStructuralPerTemplate: 1,
+      requestedMathDifficulty: 3,
+      requestedTrapDifficulty: 4,
+      allowDifficultyFlexibility: false,
+    });
+    checks.push(['lote_minimo_1q', minBatch.summary.batchApproved && minBatch.summary.approvedCount === 1]);
+    checks.push(['lote_teto_exato_16q_3_5', fullCap16.summary.batchApproved && fullCap16.summary.approvedCount === 16]);
+    checks.push(['lote_excesso_17q_bloqueado', !overCap17.configValid && overCap17.summary.totalAttempts === 0]);
+
+    const failedNames = checks.filter(([, ok]) => !ok).map(([n]) => n);
+    const passed = failedNames.length === 0;
+    results.push({
+      id: 'T61',
+      suite: 'unit',
+      title: 'Fase 6 (Fronteiras): empates half-up, parser PT-BR/milhar, limites AST e capacidade exata (1, 16, 17)',
+      objective:
+        'Verificar comportamento rigoroso em bordas numéricas, formatos de entrada, exceções de parser e teto estrutural de lotes.',
+      executedInput: `${checks.length} verificações de fronteira (arredondamento, parser, AST, lotes 1/16/17)`,
+      observedOutput: `Fronteiras válidas: ${checks.length - failedNames.length}/${checks.length}${failedNames.length ? ` | Falharam: ${failedNames.join(', ')}` : ''}`,
+      passed,
+      verificationNote: 'Inclui validação de R$ 1.234,50 corrigido no parser e teto exato de 16 moldes nativos 3/5.',
+    });
+  }
+
+  // T62 — Fase 6 (Regressão histórica): blindagem permanente dos 4 bugs reais corrigidos nas Fases 1–4
+  {
+    // Bug Fase 1: enunciado sem relação com spec intacto
+    const q1 = buildQuestionFromTemplate({
+      templateId: 'TPL_PCT_REVERSE_RECOVERY',
+      id: 'Q-F6-REG1',
+      seedUsed: 6201,
+      rng: createSeededRng(6201),
+    });
+    const r1 = validateSingleQuestion({
+      ...q1,
+      statement: 'Quanto custa um caderno escolar de capa dura em uma papelaria?',
+    });
+    const reg1Ok = !r1.approved && !r1.statementIntegrity.verified;
+
+    // Bug Fase 2 (2B_route:TPL_SIGNED_TEMP_DELTA): rota '1 + 1' desconectada quando distrator = 2 °C/h
+    const q2Base = buildQuestionFromTemplate({
+      templateId: 'TPL_SIGNED_TEMP_DELTA',
+      id: 'Q-F6-REG2',
+      seedUsed: 6202,
+      rng: createSeededRng(6202),
+    });
+    const modOptIdx = q2Base.options.findIndex((o) => o.errorCode === 'ERR-INT-DIF-MOD');
+    const q2Mut: MathQuestion = {
+      ...q2Base,
+      options: q2Base.options.map((o, idx) =>
+        idx === modOptIdx ? { ...o, simulatedErrorRoute: '1 + 1' } : o
+      ),
+    };
+    const r2 = validateSingleQuestion(q2Mut);
+    const reg2Ok = !r2.approved && !r2.distractorAudit.allVerified;
+
+    // Bug Fase 3: pedido de nível sem cobertura (1, 2, 5) mesmo com flex=true deve bloquear sem substituição silenciosa
+    const r3 = [1, 2, 5].every((lvl) => {
+      const rep = runControlledBatch({
+        subject: 'ARITMETICA',
+        targetCount: 4,
+        seed: 6200 + lvl,
+        maxAttempts: 20,
+        requestedMathDifficulty: lvl,
+        requestedTrapDifficulty: 4,
+        allowDifficultyFlexibility: true,
+      });
+      return !rep.configValid && rep.summary.totalAttempts === 0;
+    });
+
+    // Bug Fase 4: TPL_SIGNED_TEMP_DELTA espaço parametrizado nunca gera endTemp <= |startTemp|
+    const tempSpace = getSignedTempSpace();
+    const reg4Ok = tempSpace.length >= 400 && tempSpace.every((v) => v.endTemp > Math.abs(v.startTemp));
+
+    const passed = reg1Ok && reg2Ok && r3 && reg4Ok;
+    results.push({
+      id: 'T62',
+      suite: 'integration',
+      title: 'Fase 6 (Regressão): blindagem dos 4 defeitos reais corrigidos nas Fases 1–4',
+      objective:
+        'Garantir que nenhum dos 4 bugs descobertos e corrigidos durante a auditoria possa retornar silenciosamente.',
+      executedInput: 'Regressões: F1(enunciado trocado), F2(rota 1+1 desconectada), F3(níveis 1/2/5 com flex), F4(signed_temp endTemp>|startTemp|)',
+      observedOutput: `F1=${reg1Ok ? 'OK' : 'FALHOU'} | F2=${reg2Ok ? 'OK' : 'FALHOU'} | F3=${r3 ? 'OK' : 'FALHOU'} | F4=${reg4Ok ? `OK (${tempSpace.length} tuplas)` : 'FALHOU'}`,
+      passed,
+      verificationNote: 'Testes de regressão permanentes diretamente derivados de falhas reais detectadas no ciclo.',
+    });
+  }
+
+  // T63 — Fase 6 (Regressão de estresse & serialização): lote de 50 questões + 10 invariantes + Markdown/JSON
+  {
+    const stress = runStress50Batch(202663);
+    const invChecks = validateBatchMetricInvariants(stress);
+    const allInvariantsOk = invChecks.every((c) => c.passed);
+    const dupIssues = detectBatchDuplicates(stress.items.map((it) => it.question));
+    const exactDupCount = dupIssues.filter((i) => i.code === 'REPETICAO_EXATA').length;
+    const allIntegrity = stress.items.every((it) => it.statementIntegrity.verified);
+    const allDistractors = stress.items.every((it) => it.distractorAudit.allVerified);
+    const md = buildAuditMarkdownReport(stress, [], []);
+    const json = exportBatchToJson(stress, [], []);
+    const reimp = importAndValidateBatchJson(json);
+
+    const passed =
+      stress.summary.batchApproved &&
+      stress.summary.approvedCount === 50 &&
+      allInvariantsOk &&
+      exactDupCount === 0 &&
+      allIntegrity &&
+      allDistractors &&
+      reimp.valid &&
+      reimp.lossless &&
+      reimp.questionCount === 50 &&
+      md.includes('50');
+
+    results.push({
+      id: 'T63',
+      suite: 'batch',
+      title: 'Fase 6 (Regressão de estresse): 50 questões + 10 invariantes + integridade/distratores + round-trip JSON/MD',
+      objective:
+        'Comprovar estabilidade de ponta a ponta em lote longo de 50 questões com espaços parametrizados expandidos.',
+      executedInput: 'runStress50Batch(202663) + 10 invariantes + auditoria A–G + export/import JSON + relatório Markdown',
+      observedOutput: `Aprovadas=${stress.summary.approvedCount}/50 | Invariantes=${invChecks.filter((c) => c.passed).length}/${invChecks.length} | DupExatas=${exactDupCount} | Integridade=${allIntegrity} | Distratores=${allDistractors} | JSON=${reimp.valid && reimp.lossless}`,
+      passed,
+      verificationNote: 'Valida que a expansão parametrizada e o rigor das Fases 1–4 escalam sem degradação até 50 questões.',
     });
   }
 

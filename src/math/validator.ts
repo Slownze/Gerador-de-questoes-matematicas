@@ -15,11 +15,14 @@ import {
   buildQuestionFromTemplate,
   injectDefectiveFault,
 } from './generator';
+import { validateAllDistractors } from './distractorValidator';
+import { checkDifficultySupport } from './registry';
 import {
   analyzeBatchSimilarity,
   buildExactInstanceKey,
   checkCandidateAgainstPool,
 } from './similarity';
+import { validateStatementModelIntegrity } from './statementIntegrity';
 import { validateConceptualTrap } from './trapValidator';
 import {
   BatchAuditReport,
@@ -726,7 +729,37 @@ export function validateSingleQuestion(
     automated: true,
   });
 
-  // Stage C: Distractors & mathematical equivalence check
+  // Stage B2: Verifiable Integrity between Statement, Spec, MathRepresentation, StepByStep & Units
+  const statementIntegrity = validateStatementModelIntegrity(question, independentSol);
+  if (!statementIntegrity.verified) {
+    issues.push(...statementIntegrity.issues);
+    const hasStatementModelDivergence = statementIntegrity.issues.some(
+      (i) =>
+        i.code === 'ENUNCIADO_DIVERGE_MODELO' ||
+        i.code === 'ENUNCIADO_OPERACAO_INCOMPATIVEL'
+    );
+    const hasParamSpecDivergence = statementIntegrity.issues.some(
+      (i) => i.code === 'PARAMETROS_DIVERGEM_SPEC'
+    );
+    if (hasStatementModelDivergence) {
+      mathScore = 0;
+    } else {
+      mathScore = Math.min(mathScore, 15);
+    }
+    if (hasParamSpecDivergence) {
+      paramScore = 0;
+    }
+  }
+
+  validationSteps.push({
+    stage: 'B2_STATEMENT_SPEC_INTEGRITY',
+    label: 'Integridade enunciado ↔ modelo e resolução',
+    status: statementIntegrity.verified ? 'passed' : 'failed',
+    detail: statementIntegrity.summary,
+    automated: true,
+  });
+
+  // Stage C: Distractors, mathematical equivalence & executable error-route verification
   let distractorScore = 10;
   const distractorIssues: ValidationIssue[] = [];
   if (question.options.length < 4) {
@@ -739,6 +772,19 @@ export function validateSingleQuestion(
       message: 'Questão de múltipla escolha deve possuir ao menos 4 alternativas.',
     });
   } else {
+    const letters = question.options.map((o) => o.letter);
+    const uniqueLetters = new Set(letters);
+    if (uniqueLetters.size !== letters.length) {
+      distractorScore = 0;
+      distractorIssues.push({
+        code: 'LETRAS_ALTERNATIVAS_DUPLICADAS',
+        category: 'PROBLEMA_DISTRATOR',
+        severity: 'critical',
+        criterion: 'A',
+        message: `Alternativas possuem letras duplicadas (${letters.join(', ')}).`,
+      });
+    }
+
     const parsedOptions = question.options.map((o) => ({
       opt: o,
       parsed: parseOptionValue(o.text),
@@ -768,34 +814,26 @@ export function validateSingleQuestion(
       }
     }
     if (hasEquivalence) distractorScore = 0;
+  }
 
-    const unjustified = question.options.filter(
-      (o) =>
-        !o.isCorrect &&
-        (o.errorDiagnosis.trim().length < 10 ||
-          !o.generatedByErrorRoute ||
-          o.simulatedErrorRoute.trim().length === 0)
-    );
-    if (unjustified.length > 0) {
-      distractorScore = Math.max(0, distractorScore - 5);
-      distractorIssues.push({
-        code: 'DISTRATOR_SEM_JUSTIFICATIVA',
-        category: 'PROBLEMA_DISTRATOR',
-        severity: 'critical',
-        criterion: 'C',
-        message: `${unjustified.length} distrator(es) sem justificativa de erro conceitual ou sem rota de erro simulada.`,
-      });
-    }
+  const distractorAudit = validateAllDistractors(
+    question,
+    independentSol ? independentSol.canonicalRational : null,
+    independentSol ? independentSol.unit : 'ratio'
+  );
+  if (!distractorAudit.allVerified) {
+    distractorScore = 0;
+    distractorIssues.push(...distractorAudit.issues);
   }
   issues.push(...distractorIssues);
 
   validationSteps.push({
     stage: 'C_DISTRACTORS',
-    label: 'Equivalência e rotas de erro dos distratores',
+    label: 'Equivalência e comprovação executável de todos os distratores',
     status: distractorIssues.length === 0 ? 'passed' : 'failed',
     detail:
       distractorIssues.length === 0
-        ? '4 alternativas matematicamente distintas; todos os distratores gerados por rotas de erro identificáveis.'
+        ? `4 alternativas distintas; ${distractorAudit.summary}`
         : distractorIssues.map((i) => i.message).join(' | '),
     automated: true,
   });
@@ -846,11 +884,13 @@ export function validateSingleQuestion(
       message: trapValidation.proofTrace,
     });
   } else if (!trapValidation.matchesRequested) {
-    trapScore = Math.max(10, trapScore - 5);
+    const trapDiff = Math.abs(trapValidation.estimatedSubtlety - question.requestedTrapDifficulty);
+    const trapMismatchCritical = strictDifficulty || trapDiff >= 2;
+    trapScore = trapDiff >= 2 ? 0 : Math.max(10, trapScore - 5);
     issues.push({
       code: 'SUTILEZA_ARMADILHA_DIVERGENTE',
       category: 'ARMADILHA_INVALIDA',
-      severity: 'warning',
+      severity: trapMismatchCritical ? 'critical' : 'warning',
       criterion: 'D',
       message: `Armadilha solicitada ${question.requestedTrapDifficulty}/5 vs. sutileza estrutural validada ${trapValidation.estimatedSubtlety}/5.`,
     });
@@ -859,11 +899,14 @@ export function validateSingleQuestion(
   validationSteps.push({
     stage: 'D_TRAP_PROOF',
     label: 'Comprovação independente da armadilha',
-    status: trapValidation.proven
-      ? trapValidation.matchesRequested
+    status: !trapValidation.proven
+      ? 'failed'
+      : trapValidation.matchesRequested
         ? 'passed'
-        : 'warning'
-      : 'failed',
+        : strictDifficulty ||
+            Math.abs(trapValidation.estimatedSubtlety - question.requestedTrapDifficulty) >= 2
+          ? 'failed'
+          : 'warning',
     detail: `${trapValidation.proofTrace} (Sutileza validada: ${trapValidation.estimatedSubtlety}/5; solicitada: ${question.requestedTrapDifficulty}/5).`,
     automated: true,
   });
@@ -898,9 +941,11 @@ export function validateSingleQuestion(
   // Stage F: Text Clarity & Ambiguity Linter
   issues.push(...ambiguityIssues);
   let clarityScore = 10;
-  if (hasCriticalTextAmbiguity) {
+  if (hasCriticalTextAmbiguity || !statementIntegrity.verified) {
     clarityScore = 0;
-    trapScore = 0;
+    if (hasCriticalTextAmbiguity) {
+      trapScore = 0;
+    }
   } else if (ambiguityIssues.length > 0 || question.statement.trim().length < 25) {
     clarityScore = 5;
   }
@@ -943,12 +988,12 @@ export function validateSingleQuestion(
   };
 
   const pendingHumanChecks = [
-    'Revisão editorial da coerência semântica completa entre a narrativa contextualizada e a representação matemática.',
+    'Revisão editorial da fluidez linguística, adequação pedagógica e plausibilidade narrativa do enunciado (a correspondência numérica/operacional enunciado ↔ modelo foi verificada automaticamente).',
     'Calibração psicométrica empírica (TRI/aplicação com estudantes) — a rubrica automática é uma estimativa heurística.',
   ];
 
   const justification = approved
-    ? `Aprovada (${total}/100, zero erros críticos): cálculo independente confirmou "${independentAnswer}", armadilha reproduzida (${trapValidation.matchedDistractorLetter}) e rubrica estimou ${difficultyEvaluation.estimated}/5.`
+    ? `Aprovada (${total}/100, zero erros críticos): cálculo independente confirmou "${independentAnswer}", integridade enunciado ↔ modelo verificada, armadilha reproduzida (${trapValidation.matchedDistractorLetter}) e rubrica estimou ${difficultyEvaluation.estimated}/5.`
     : `Reprovada (${total}/100): ${criticalErrors.map((e) => `[${e.category}] ${e.message}`).join(' | ') || 'nota abaixo do mínimo de 90/100'}.`;
 
   return {
@@ -958,6 +1003,8 @@ export function validateSingleQuestion(
     independentAnswer,
     independentExactRational,
     independentTrace,
+    statementIntegrity,
+    distractorAudit,
     difficultyEvaluation,
     trapValidation,
     rubric,
@@ -1111,18 +1158,29 @@ export function createControlledBatchStepper(
   const rawMaxAttempts =
     partialConfig.maxAttempts ??
     Math.max(Math.max(1, Number.isFinite(rawTargetCount) ? Math.floor(rawTargetCount) : 10) * 8, 40);
+  const allowDifficultyFlexibility = partialConfig.allowDifficultyFlexibility ?? false;
+
+  // Validate input configuration bounds and real catalog difficulty support explicitly
+  const difficultySupport = checkDifficultySupport(
+    requestedMathDifficulty,
+    requestedTrapDifficulty,
+    allowDifficultyFlexibility
+  );
+  const eligibleTemplateIds: TemplateId[] = difficultySupport.eligibleTemplates.map(
+    (t) => t.templateId
+  );
   const maxStructuralPerTemplate =
     partialConfig.maxStructuralPerTemplate ??
-    (rawTargetCount <= ALL_ARITHMETIC_TEMPLATES.length
-      ? 1
-      : Math.ceil(Math.max(1, rawTargetCount) / ALL_ARITHMETIC_TEMPLATES.length));
+    (eligibleTemplateIds.length > 0
+      ? rawTargetCount <= eligibleTemplateIds.length
+        ? 1
+        : Math.ceil(Math.max(1, rawTargetCount) / eligibleTemplateIds.length)
+      : 1);
   const injectFaultsCount = Math.max(0, partialConfig.injectFaultsCount ?? 0);
   const faultAttemptNumbers = partialConfig.faultAttemptNumbers
     ? [...partialConfig.faultAttemptNumbers]
     : undefined;
-  const allowDifficultyFlexibility = partialConfig.allowDifficultyFlexibility ?? false;
 
-  // Validate input configuration bounds explicitly
   let configValid = true;
   let configError: string | null = null;
   if (
@@ -1145,6 +1203,12 @@ export function createControlledBatchStepper(
   } else if (!Number.isInteger(requestedTrapDifficulty) || requestedTrapDifficulty < 0 || requestedTrapDifficulty > 5) {
     configValid = false;
     configError = `Dificuldade de armadilha solicitada inválida (${requestedTrapDifficulty}): use inteiro entre 0 e 5.`;
+  } else if (!difficultySupport.supported) {
+    configValid = false;
+    configError = difficultySupport.reason;
+  } else if (rawTargetCount > eligibleTemplateIds.length * maxStructuralPerTemplate) {
+    configValid = false;
+    configError = `Capacidade estrutural insuficiente para Matemática ${requestedMathDifficulty}/5 e Armadilhas ${requestedTrapDifficulty}/5: ${eligibleTemplateIds.length} molde(s) compatível(is) × teto ${maxStructuralPerTemplate}/estrutura = máx. ${eligibleTemplateIds.length * maxStructuralPerTemplate} questões (solicitado: ${rawTargetCount}).`;
   }
 
   const targetCount = configValid ? rawTargetCount : Math.max(0, Math.trunc(rawTargetCount));
@@ -1152,8 +1216,8 @@ export function createControlledBatchStepper(
 
   const rng = createSeededRng(seed);
 
-  // Build deterministic shuffled template queue cycled cleanly across attempts
-  const shuffledTemplates: TemplateId[] = [...ALL_ARITHMETIC_TEMPLATES];
+  // Build deterministic shuffled queue strictly from templates eligible for the requested difficulty
+  const shuffledTemplates: TemplateId[] = [...eligibleTemplateIds];
   for (let i = shuffledTemplates.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
     [shuffledTemplates[i], shuffledTemplates[j]] = [shuffledTemplates[j], shuffledTemplates[i]];
@@ -1614,6 +1678,8 @@ export function createControlledBatchStepper(
         maxStructuralPerTemplate,
         injectFaultsCount,
         ...(faultAttemptNumbers ? { faultAttemptNumbers } : {}),
+        allowDifficultyFlexibility,
+        eligibleTemplateCount: eligibleTemplateIds.length,
       },
       items: approvedItems,
       rejectedArchive,
@@ -1670,9 +1736,11 @@ export function createControlledBatchStepper(
       verificationBoundaries: {
         automatedFacts: [
           'Cálculo matemático independente via frações racionais exatas (BigInt) e parser AST recursivo (sem eval() nem SymPy externo).',
-          'Comparação canônica de todas as alternativas e rejeição de equivalências (ex.: 1/2 = 2/4 = 0,5 = 50%).',
+          'Verificação determinística de integridade entre enunciado (números, sinais, expressões, operações e unidades), spec, parameters, mathRepresentation e conclusão do stepByStep.',
+          'Validação matemática executável de TODOS os distratores (não apenas da armadilha principal): execução do modelo de erro a partir do spec, avaliação determinística de simulatedErrorRoute, checagem de equivalência canônica e coerência semântica do diagnóstico.',
           'Reprodução independente da rota de erro de cada armadilha e confirmação de presença nos distratores sem ambiguidade.',
           'Rastreamento por vaga (slotRecords) com invariantes verificadas automaticamente para tentativas, rejeições e substituições.',
+          'Bloqueio explícito de combinações de dificuldade matemática/armadilha sem cobertura no catálogo (sem substituição silenciosa de níveis).',
           'Detecção de repetição exata, estrutural (assinatura e esqueleto matemático normalizado) e similaridade próxima.',
         ],
         heuristicEstimates: [
@@ -1681,7 +1749,7 @@ export function createControlledBatchStepper(
           'Nota complementar (0–100) indica ausência de falhas detectadas pelas regras atuais, não perfeição pedagógica.',
         ],
         pendingHumanReview: [
-          'Coerência semântica e fluidez editorial dos enunciados em português.',
+          'Revisão editorial de fluidez linguística, estilo e adequação pedagógica da narrativa.',
           'Calibração psicométrica empírica (TRI/aplicação com estudantes reais) para dificuldade observada.',
         ],
       },

@@ -13,6 +13,7 @@ import {
   runStress50BatchAsync,
 } from './math/asyncRunner';
 import { runReferenceCasesVerification } from './math/referenceCases';
+import { checkDifficultySupport } from './math/registry';
 import { buildAuditMarkdownReport, exportBatchToJson } from './math/reportMarkdown';
 import {
   runAsyncExecutionTests,
@@ -36,17 +37,25 @@ export interface JobStatusNotice {
   message: string;
 }
 
-function buildDefaultBatchConfig(seed: number, injectFaultsCount: number, targetCount: number) {
+function buildDefaultBatchConfig(
+  seed: number,
+  injectFaultsCount: number,
+  targetCount: number,
+  requestedMathDifficulty = 3,
+  requestedTrapDifficulty = 4
+) {
+  const support = checkDifficultySupport(requestedMathDifficulty, requestedTrapDifficulty, false);
+  const eligible = Math.max(1, support.maxDistinctStructures);
   return {
     subject: 'ARITMETICA' as const,
     targetCount,
     seed,
-    requestedMathDifficulty: 3,
-    requestedTrapDifficulty: 4,
+    requestedMathDifficulty,
+    requestedTrapDifficulty,
     maxAttempts: Math.max(targetCount * 4, 40),
-    maxStructuralPerTemplate: targetCount <= 18 ? 1 : 3,
+    maxStructuralPerTemplate: targetCount <= eligible ? 1 : Math.ceil(targetCount / eligible),
     injectFaultsCount,
-    allowDifficultyFlexibility: true,
+    allowDifficultyFlexibility: false,
   };
 }
 
@@ -59,9 +68,11 @@ export default function App() {
   const [seed, setSeed] = useState(202601);
   const [injectFaultsCount, setInjectFaultsCount] = useState(0);
   const [targetCount, setTargetCount] = useState(10);
+  const [requestedMathDifficulty, setRequestedMathDifficulty] = useState(3);
+  const [requestedTrapDifficulty, setRequestedTrapDifficulty] = useState(4);
 
   const [report, setReport] = useState<BatchAuditReport>(() =>
-    runControlledBatch(buildDefaultBatchConfig(202601, 0, 10))
+    runControlledBatch(buildDefaultBatchConfig(202601, 0, 10, 3, 4))
   );
 
   const [activeJob, setActiveJob] = useState<ActiveJobState | null>(null);
@@ -152,7 +163,13 @@ export default function App() {
   }, []);
 
   const handleGenerateWithSeed = useCallback(
-    async (nextSeed: number, nextFaults: number, nextTarget: number) => {
+    async (
+      nextSeed: number,
+      nextFaults: number,
+      nextTarget: number,
+      nextMathDiff = requestedMathDifficulty,
+      nextTrapDiff = requestedTrapDifficulty
+    ) => {
       if (runningRef.current) return;
       runningRef.current = true;
       setJobStatus(null);
@@ -161,8 +178,8 @@ export default function App() {
 
       const label =
         nextFaults > 0
-          ? `Gerando ${nextTarget} questões com ${nextFaults} falhas (seed ${nextSeed})`
-          : `Gerando lote de ${nextTarget} questões (seed ${nextSeed})`;
+          ? `Gerando ${nextTarget} questões (${nextMathDiff}/5 · arm. ${nextTrapDiff}/5) com ${nextFaults} falhas (seed ${nextSeed})`
+          : `Gerando lote de ${nextTarget} questões (${nextMathDiff}/5 · arm. ${nextTrapDiff}/5 · seed ${nextSeed})`;
 
       setActiveJob({
         label,
@@ -173,7 +190,7 @@ export default function App() {
 
       try {
         const nextReport = await runControlledBatchAsync(
-          buildDefaultBatchConfig(nextSeed, nextFaults, nextTarget),
+          buildDefaultBatchConfig(nextSeed, nextFaults, nextTarget, nextMathDiff, nextTrapDiff),
           {
             signal: controller.signal,
             chunkSize: 2,
@@ -183,6 +200,8 @@ export default function App() {
         setSeed(nextSeed);
         setInjectFaultsCount(nextFaults);
         setTargetCount(nextTarget);
+        setRequestedMathDifficulty(nextMathDiff);
+        setRequestedTrapDifficulty(nextTrapDiff);
         setReport(nextReport);
       } catch (err) {
         if (err instanceof BatchCancelledError) {
@@ -202,7 +221,7 @@ export default function App() {
         setActiveJob(null);
       }
     },
-    [updateProgress]
+    [requestedMathDifficulty, requestedTrapDifficulty, updateProgress]
   );
 
   const handleRunStress50 = useCallback(async () => {
@@ -423,8 +442,11 @@ export default function App() {
       <footer className="border-t border-slate-200 bg-white mt-12">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs text-slate-500">
           <span>
-            Auditoria de Qualidade · Aritmética ({targetCount}q · Dificuldade 3/5 · Armadilhas 4/5 ·
-            18 estruturas · Falhas injetadas: {injectFaultsCount})
+            Auditoria de Qualidade · Aritmética ({targetCount}q · Matemática{' '}
+            {report.config.mathDifficultyTarget} · Armadilhas {report.config.trapDifficultyTarget}{' '}
+            · {report.config.eligibleTemplateCount} moldes elegíveis ·{' '}
+            {report.config.allowDifficultyFlexibility ? 'Flexível ±1' : 'Modo estrito'} · Falhas
+            injetadas: {injectFaultsCount})
           </span>
           <span className="font-mono tabular-nums">
             Motor racional exato (BigInt) · Schema v2.1.0 · Seed {seed}

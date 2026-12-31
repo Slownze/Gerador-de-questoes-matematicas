@@ -8,6 +8,26 @@ import {
   lcm,
 } from './exactMath';
 import { ARITHMETIC_TEMPLATE_CATALOG, getTemplateDescriptor } from './registry';
+import {
+  getAbsNestedSpace,
+  getAvgSpeedSpace,
+  getCompoundFracSpace,
+  getDecimalRoundingSpace,
+  getDivisibilitySpace,
+  getFracRemainderSpace,
+  getGcdKitsSpace,
+  getInversePropWorkSpace,
+  getLcmRemainderSpace,
+  getMeanRemovalSpace,
+  getModularNegSpace,
+  getPctChainSpace,
+  getPctReverseSpace,
+  getRadicalPairSpace,
+  getRatioShiftSpace,
+  getSignedPowersSpace,
+  getSignedTempSpace,
+  getWeightedMeanSpace,
+} from './parameterSpaces';
 import { MathQuestion, QuestionOption, TemplateId } from './types';
 
 interface RawOptionDraft {
@@ -84,18 +104,6 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
 
   switch (templateId) {
     case 'TPL_PCT_CHAIN': {
-      const tuples = [
-        { pct1: 25, pct2: 20, pct3: 25 },
-        { pct1: 20, pct2: 25, pct3: 20 },
-        { pct1: 50, pct2: 20, pct3: 25 },
-        { pct1: 40, pct2: 25, pct3: 20 },
-        { pct1: 60, pct2: 25, pct3: 20 },
-        { pct1: 30, pct2: 20, pct3: 25 },
-        { pct1: 25, pct2: 40, pct3: 20 },
-        { pct1: 50, pct2: 30, pct3: 20 },
-        { pct1: 80, pct2: 25, pct3: 20 },
-        { pct1: 20, pct2: 10, pct3: 25 },
-      ];
       const contexts = [
         'o estoque de insumos de uma gráfica',
         'o volume mensal de pedidos de uma distribuidora',
@@ -103,7 +111,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
         'o número de atendimentos de um laboratório',
         'a produção mensal de peças de uma fábrica',
       ];
-      const v = pick(tuples, rng);
+      const v = pick(getPctChainSpace(), rng);
       const ctx = pick(contexts, rng);
 
       const f1 = new Rational(100 + v.pct1, 100);
@@ -211,8 +219,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
     }
 
     case 'TPL_PCT_REVERSE_RECOVERY': {
-      const discounts = [20, 36, 50, 60, 80];
-      const prices = [200, 250, 320, 400, 480, 600, 750, 800];
+      const { discounts, prices } = getPctReverseSpace();
       const d = pick(discounts, rng);
       const price = pick(prices, rng);
 
@@ -313,23 +320,12 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
     }
 
     case 'TPL_FRAC_REMAINDER': {
-      const variants = [
-        { num1: 2, den1: 5, num2: 1, den2: 3, rem: 36 },
-        { num1: 2, den1: 5, num2: 1, den2: 3, rem: 48 },
-        { num1: 2, den1: 5, num2: 1, den2: 3, rem: 60 },
-        { num1: 1, den1: 4, num2: 2, den2: 5, rem: 63 },
-        { num1: 1, den1: 4, num2: 2, den2: 5, rem: 126 },
-        { num1: 1, den1: 3, num2: 1, den2: 4, rem: 45 },
-        { num1: 1, den1: 3, num2: 1, den2: 4, rem: 75 },
-        { num1: 3, den1: 7, num2: 1, den2: 4, rem: 27 },
-        { num1: 3, den1: 7, num2: 1, den2: 4, rem: 54 },
-      ];
       const subjects = [
         { verb: 'revisou', noun: 'manual técnico', unit: 'páginas' },
         { verb: 'catalogou', noun: 'arquivo de relatórios', unit: 'páginas' },
         { verb: 'diagramou', noun: 'caderno de exercícios', unit: 'páginas' },
       ];
-      const v = pick(variants, rng);
+      const v = pick(getFracRemainderSpace(), rng);
       const s = pick(subjects, rng);
 
       const f1 = new Rational(v.num1, v.den1);
@@ -447,15 +443,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
     }
 
     case 'TPL_COMPOUND_FRAC_DIV': {
-      const variants = [
-        { aNum: 5, aDen: 6, bNum: 1, bDen: 4, cNum: 7, cDen: 12, dNum: 1, dDen: 3 },
-        { aNum: 7, aDen: 8, bNum: 1, bDen: 6, cNum: 5, cDen: 12, dNum: 1, dDen: 4 },
-        { aNum: 5, aDen: 8, bNum: 1, bDen: 4, cNum: 3, cDen: 4, dNum: 1, dDen: 6 },
-        { aNum: 7, aDen: 10, bNum: 1, bDen: 5, cNum: 5, cDen: 6, dNum: 1, dDen: 2 },
-        { aNum: 9, aDen: 10, bNum: 1, bDen: 4, cNum: 7, cDen: 8, dNum: 3, dDen: 4 },
-        { aNum: 4, aDen: 5, bNum: 1, bDen: 3, cNum: 5, cDen: 6, dNum: 1, dDen: 4 },
-      ];
-      const v = pick(variants, rng);
+      const v = pick(getCompoundFracSpace(), rng);
       const numVal = new Rational(v.aNum, v.aDen).sub(new Rational(v.bNum, v.bDen));
       const denVal = new Rational(v.cNum, v.cDen).sub(new Rational(v.dNum, v.dDen));
       const exact = numVal.div(denVal);
@@ -555,15 +543,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
     }
 
     case 'TPL_SIGNED_POWERS': {
-      const variants = [
-        { b1: 2, e1: 4, b2: 2, e2: 3, b3: 3, div3: -3, e4: 5 },
-        { b1: 4, e1: 2, b2: 2, e2: 3, b3: 6, div3: -4, e4: 7 },
-        { b1: 3, e1: 2, b2: 2, e2: 3, b3: 4, div3: -2, e4: 5 },
-        { b1: 5, e1: 2, b2: 3, e2: 3, b3: 6, div3: -9, e4: 3 },
-        { b1: 6, e1: 2, b2: 2, e2: 3, b3: 4, div3: -8, e4: 9 },
-        { b1: 2, e1: 4, b2: 3, e2: 3, b3: 6, div3: -3, e4: 7 },
-      ];
-      const v = pick(variants, rng);
+      const v = pick(getSignedPowersSpace(), rng);
       const sup = (n: number) =>
         String(n)
           .replace(/2/g, '²')
@@ -686,15 +666,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
     }
 
     case 'TPL_RADICAL_SUM_TRAP': {
-      const pairs = [
-        { a: 6, b: 8, c: 5, d: 4 },   // h1=10, h2=3 -> exact 7; err1=13, err2=11, err3=9
-        { a: 5, b: 12, c: 5, d: 3 },  // h1=13, h2=4 -> exact 9; err1=15, err2=13, err3=11
-        { a: 8, b: 15, c: 10, d: 6 }, // h1=17, h2=8 -> exact 9; err1=19, err2=15, err3=13
-        { a: 9, b: 12, c: 13, d: 12 },// h1=15, h2=5 -> exact 10; err1=20, err2=16, err3=14
-        { a: 7, b: 24, c: 10, d: 8 }, // h1=25, h2=6 -> exact 19; err1=29, err2=25, err3=23
-        { a: 12, b: 16, c: 13, d: 5 },// h1=20, h2=12 -> exact 8; err1=20 (wait check! 28-8=20, err2=16, err3=12)
-      ];
-      const v = pick(pairs, rng);
+      const v = pick(getRadicalPairSpace(), rng);
       const h1 = Number(exactIntSqrt(BigInt(v.a * v.a + v.b * v.b))!);
       const h2 = Number(exactIntSqrt(BigInt(v.c * v.c - v.d * v.d))!);
       const exact = new Rational(h1 - h2);
@@ -791,15 +763,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
     }
 
     case 'TPL_SIGNED_TEMP_DELTA': {
-      const variants = [
-        { startTemp: -12, endTemp: 24, hours: 6 },
-        { startTemp: -15, endTemp: 25, hours: 8 },
-        { startTemp: -18, endTemp: 27, hours: 9 },
-        { startTemp: -14, endTemp: 22, hours: 6 },
-        { startTemp: -16, endTemp: 20, hours: 9 },
-        { startTemp: -20, endTemp: 28, hours: 8 },
-      ];
-      const v = pick(variants, rng);
+      const v = pick(getSignedTempSpace(), rng);
       const delta = new Rational(v.endTemp - v.startTemp); // end - (-|start|)
       const exact = delta.div(new Rational(v.hours));
       const errSubAbs = new Rational(Math.abs(v.endTemp - Math.abs(v.startTemp)), v.hours);
@@ -895,14 +859,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
     }
 
     case 'TPL_ABS_NESTED': {
-      const variants = [
-        { a: 4, b: -11, c: -3, d: 5, e: 2, f: 7 },
-        { a: 5, b: -14, c: -4, d: 7, e: 3, f: 9 },
-        { a: 6, b: -15, c: -2, d: 8, e: 4, f: 11 },
-        { a: 3, b: -12, c: -5, d: 6, e: 1, f: 8 },
-        { a: 7, b: -16, c: -3, d: 9, e: 5, f: 12 },
-      ];
-      const v = pick(variants, rng);
+      const v = pick(getAbsNestedSpace(), rng);
       const display = `−|${v.a} − |${formatSignedInt(v.b)}|| + |${formatSignedInt(v.c)} − ${v.d}| − |${v.e} − ${v.f}|`;
       const expr = `-|${v.a} - |${v.b}|| + |${v.c} - ${v.d}| - |${v.e} - ${v.f}|`;
 
@@ -1012,14 +969,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
     }
 
     case 'TPL_WEIGHTED_MEAN': {
-      const variants = [
-        { n1: 12, m1Num: 15, m1Den: 2, n2: 18, m2Num: 9, m2Den: 1 },  // 7.5, 9.0 -> 8.4
-        { n1: 10, m1Num: 6, m1Den: 1, n2: 15, m2Num: 9, m2Den: 1 },   // 6.0, 9.0 -> 7.8
-        { n1: 8, m1Num: 13, m1Den: 2, n2: 12, m2Num: 8, m2Den: 1 },   // 6.5, 8.0 -> 7.4
-        { n1: 16, m1Num: 11, m1Den: 2, n2: 24, m2Num: 8, m2Den: 1 },  // 5.5, 8.0 -> 7.0
-        { n1: 14, m1Num: 6, m1Den: 1, n2: 21, m2Num: 17, m2Den: 2 },  // 6.0, 8.5 -> 7.5
-      ];
-      const v = pick(variants, rng);
+      const v = pick(getWeightedMeanSpace(), rng);
       const m1 = new Rational(v.m1Num, v.m1Den);
       const m2 = new Rational(v.m2Num, v.m2Den);
       const n1 = new Rational(v.n1);
@@ -1129,12 +1079,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
     }
 
     case 'TPL_MEAN_REMOVAL': {
-      const nChoices = [5, 8, 10];
-      const mChoices = [16, 18, 20, 22, 24];
-      const kChoices = [2, 3, 4];
-      const countInitial = pick(nChoices, rng);
-      const meanInitial = pick(mChoices, rng);
-      const k = pick(kChoices, rng);
+      const { countInitial, meanInitial, k } = pick(getMeanRemovalSpace(), rng);
       const removedValue = meanInitial + k * (countInitial - 1);
 
       const initialSum = new Rational(countInitial * meanInitial);
@@ -1208,7 +1153,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
           stageInProblem: 'Ajuste simultâneo do numerador e do denominador da média.',
           concreteConsequence: `Produz ${errKeepDenText} em vez de ${correctText}.`,
           expectedWrongValue: errKeepDenText,
-          plausibilityJustification: 'A divisão por 5, 8 ou 10 produz decimal exato e aparente consistência.',
+          plausibilityJustification: `A divisão por ${countInitial} produz decimal exato e aparente consistência.`,
           requestedTrapDifficulty: reqTrap,
         },
         parameters: { countInitial, meanInitial, removedValue },
@@ -1236,14 +1181,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
     }
 
     case 'TPL_AVG_SPEED_UNEQUAL': {
-      const variants = [
-        { d1: 30, s1: 15, d2: 90, s2: 30 },
-        { d1: 60, s1: 30, d2: 180, s2: 60 },
-        { d1: 40, s1: 20, d2: 120, s2: 40 },
-        { d1: 50, s1: 25, d2: 150, s2: 50 },
-        { d1: 45, s1: 15, d2: 90, s2: 45 },
-      ];
-      const v = pick(variants, rng);
+      const v = pick(getAvgSpeedSpace(), rng);
       const t1 = new Rational(v.d1, v.s1);
       const t2 = new Rational(v.d2, v.s2);
       const totalD = new Rational(v.d1 + v.d2);
@@ -1351,14 +1289,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
     }
 
     case 'TPL_LCM_REMAINDER': {
-      const variants = [
-        { d1: 12, d2: 18, rem: 5, minBound: 100, maxBound: 140, multSum: 4 },
-        { d1: 14, d2: 21, rem: 6, minBound: 110, maxBound: 160, multSum: 4 },
-        { d1: 10, d2: 15, rem: 4, minBound: 100, maxBound: 140, multSum: 5 },
-        { d1: 16, d2: 24, rem: 7, minBound: 120, maxBound: 175, multSum: 4 },
-        { d1: 12, d2: 15, rem: 5, minBound: 160, maxBound: 220, multSum: 7 },
-      ];
-      const v = pick(variants, rng);
+      const v = pick(getLcmRemainderSpace(), rng);
       const m = lcm(v.d1, v.d2);
       let multipleInRange = 0;
       for (let k = 1; k * m < v.maxBound + m; k++) {
@@ -1469,15 +1400,17 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
     }
 
     case 'TPL_GCD_KITS': {
-      const variants = [
-        { qty1: 84, item1: 'cadernos', qty2: 126, item2: 'canetas' },
-        { qty1: 96, item1: 'lápis', qty2: 120, item2: 'borrachas' },
-        { qty1: 72, item1: 'pastas', qty2: 108, item2: 'etiquetas' },
-        { qty1: 60, item1: 'réguas', qty2: 96, item2: 'compassos' },
-        { qty1: 90, item1: 'blocos', qty2: 135, item2: 'marcadores' },
-        { qty1: 112, item1: 'fichas', qty2: 140, item2: 'clipes' },
+      const itemPairs = [
+        { item1: 'cadernos', item2: 'canetas' },
+        { item1: 'lápis', item2: 'borrachas' },
+        { item1: 'pastas', item2: 'etiquetas' },
+        { item1: 'réguas', item2: 'compassos' },
+        { item1: 'blocos', item2: 'marcadores' },
+        { item1: 'fichas', item2: 'clipes' },
       ];
-      const v = pick(variants, rng);
+      const qtyPair = pick(getGcdKitsSpace(), rng);
+      const items = pick(itemPairs, rng);
+      const v = { ...qtyPair, ...items };
       const g = gcd(v.qty1, v.qty2);
       const l = lcm(v.qty1, v.qty2);
       const perKit1 = v.qty1 / g;
@@ -1574,22 +1507,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
     }
 
     case 'TPL_MODULAR_NEG': {
-      const variants = [
-        { divisor: 9, rem: 2, coef: 2, offset: -7, minN: 11 },
-        { divisor: 11, rem: 2, coef: 3, offset: -10, minN: 13 },
-        { divisor: 8, rem: 1, coef: 3, offset: -6, minN: 9 },
-        { divisor: 13, rem: 3, coef: 2, offset: -11, minN: 16 },
-        { divisor: 7, rem: 1, coef: 2, offset: -5, minN: 8 },
-        { divisor: 12, rem: 2, coef: 2, offset: -9, minN: 14 },
-        { divisor: 10, rem: 2, coef: 3, offset: -9, minN: 12 },
-      ].filter((x) => {
-        const raw = x.coef * x.rem + x.offset;
-        const ex = euclideanMod(raw, x.divisor);
-        const absErr = Math.abs(raw);
-        const signFlip = euclideanMod(x.coef * x.rem - x.offset, x.divisor);
-        return raw < 0 && new Set([ex, raw, absErr, signFlip]).size === 4;
-      });
-      const v = pick(variants, rng);
+      const v = pick(getModularNegSpace(), rng);
       const rawSubst = v.coef * v.rem + v.offset; // strictly negative
       const exact = euclideanMod(rawSubst, v.divisor);
       const errNeg = rawSubst;
@@ -1687,27 +1605,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
     }
 
     case 'TPL_DIVISIBILITY_DIGIT': {
-      const variants = [
-        { baseNumber: 145, div1: 6, div2: 8 },  // lcm=24, r=1 -> exact 23; err1=1, err2=47, err3=7
-        { baseNumber: 193, div1: 8, div2: 12 }, // lcm=24, r=1 -> exact 23; P=96, 193 mod 96=1 -> 95; max=12, 193 mod 12=1 -> 11
-        { baseNumber: 157, div1: 6, div2: 8 },  // lcm=24, r=13 -> exact 11; P=48, 157 mod 48=13 -> 35; max=8, 157 mod 8=5 -> 3
-        { baseNumber: 221, div1: 9, div2: 12 }, // lcm=36, r=5 -> exact 31; P=108, 221 mod 108=5 -> 103; max=12, 221 mod 12=5 -> 7
-        { baseNumber: 331, div1: 9, div2: 12 }, // lcm=36, r=7 -> exact 29; P=108, 331 mod 108=7 -> 101; max=12, 331 mod 12=7 -> 5
-        { baseNumber: 217, div1: 6, div2: 9 },  // lcm=18, r=1 -> exact 17; P=54, 217 mod 54=1 -> 53; max=9, 217 mod 9=1 -> 8
-      ];
-      // Filter strictly verified distinct tuples programmatically!
-      const verified = variants.filter((x) => {
-        const m = lcm(x.div1, x.div2);
-        const r = euclideanMod(x.baseNumber, m);
-        const exact = m - r;
-        const p = x.div1 * x.div2;
-        const errP = p - euclideanMod(x.baseNumber, p);
-        const maxD = Math.max(x.div1, x.div2);
-        const errMaxD = maxD - euclideanMod(x.baseNumber, maxD);
-        return r > 0 && new Set([exact, r, errP, errMaxD]).size === 4;
-      });
-
-      const v = pick(verified, rng);
+      const v = pick(getDivisibilitySpace(), rng);
       const m = lcm(v.div1, v.div2);
       const r = euclideanMod(v.baseNumber, m);
       const exact = m - r;
@@ -1805,15 +1703,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
     }
 
     case 'TPL_RATIO_SHIFT': {
-      const variants = [
-        { totalInitial: 60, r1A: 2, r1B: 3, r2A: 1, r2B: 2 },  // 24,36 -> 48 -> +12
-        { totalInitial: 50, r1A: 2, r1B: 3, r2A: 1, r2B: 3 },  // 20,30 -> 60 -> +30
-        { totalInitial: 70, r1A: 3, r1B: 4, r2A: 1, r2B: 2 },  // 30,40 -> 60 -> +20
-        { totalInitial: 45, r1A: 4, r1B: 5, r2A: 1, r2B: 2 },  // 20,25 -> 40 -> +15
-        { totalInitial: 80, r1A: 3, r1B: 5, r2A: 1, r2B: 3 },  // 30,50 -> 90 -> +40
-        { totalInitial: 90, r1A: 2, r1B: 3, r2A: 1, r2B: 2 },  // 36,54 -> 72 -> +18
-      ];
-      const v = pick(variants, rng);
+      const v = pick(getRatioShiftSpace(), rng);
       const alcR = new Rational(v.totalInitial * v.r1A, v.r1A + v.r1B);
       const watR = new Rational(v.totalInitial * v.r1B, v.r1A + v.r1B);
       const targetWatR = alcR.mul(new Rational(v.r2B, v.r2A));
@@ -1916,15 +1806,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
     }
 
     case 'TPL_INVERSE_PROP_WORK': {
-      const variants = [
-        { initialWorkers: 4, plannedDays: 15, daysWorkedBeforeChange: 3, workersAdded: 2 }, // 3 + 8 = 11; err1=8, err2=10, err3=21
-        { initialWorkers: 4, plannedDays: 18, daysWorkedBeforeChange: 6, workersAdded: 2 }, // 6 + 8 = 14; err1=8, err2=12, err3=24
-        { initialWorkers: 6, plannedDays: 15, daysWorkedBeforeChange: 3, workersAdded: 3 }, // 3 + 8 = 11; err1=8, err2=10, err3=21
-        { initialWorkers: 8, plannedDays: 21, daysWorkedBeforeChange: 3, workersAdded: 4 }, // 3 + 12 = 15; err1=12, err2=14, err3=30
-        { initialWorkers: 4, plannedDays: 14, daysWorkedBeforeChange: 4, workersAdded: 4 }, // 4 + 5 = 9; err1=5, err2=7, err3=24
-        { initialWorkers: 6, plannedDays: 18, daysWorkedBeforeChange: 6, workersAdded: 3 }, // 6 + 8 = 14; err1=8, err2=12, err3=24
-      ];
-      const v = pick(variants, rng);
+      const v = pick(getInversePropWorkSpace(), rng);
       const remWork = new Rational(v.initialWorkers * (v.plannedDays - v.daysWorkedBeforeChange));
       const newTeam = new Rational(v.initialWorkers + v.workersAdded);
       const remDays = remWork.div(newTeam);
@@ -2028,40 +1910,30 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
     }
 
     case 'TPL_DECIMAL_ROUNDING': {
-      const variants = [
-        { baseQty: 3, basePrice: 20, targetQty: 7 },
-        { baseQty: 3, basePrice: 10, targetQty: 8 },
-        { baseQty: 6, basePrice: 25, targetQty: 7 },
-        { baseQty: 3, basePrice: 40, targetQty: 5 },
-        { baseQty: 3, basePrice: 25, targetQty: 8 },
-        { baseQty: 6, basePrice: 35, targetQty: 7 },
-      ].map((x) => {
-        const unitExact = new Rational(x.basePrice, x.baseQty);
-        const unitRounded = Rational.fromDecimalString(unitExact.toDecimalPT(2, false));
-        const exact = unitExact.mul(new Rational(x.targetQty));
-        const exactRounded = Rational.fromDecimalString(exact.toDecimalPT(2, false));
-        const primaryErr = unitRounded.mul(new Rational(x.targetQty));
-        const primaryUnit = primaryErr.equals(exactRounded)
-          ? unitRounded.add(new Rational(1, 100))
-          : unitRounded;
-        const altUnit = primaryUnit.gt(unitExact)
-          ? primaryUnit.sub(new Rational(1, 100))
-          : primaryUnit.add(new Rational(1, 100));
-        const truncFinalCents = (exact.num * 100n) / exact.den;
-        const truncFinal = new Rational(truncFinalCents, 100n);
-        return {
-          ...x,
-          exact,
-          exactStr: exact.toBRL(),
-          primaryUnitStr: primaryUnit.toDecimalPT(2, false),
-          primaryErrStr: primaryUnit.mul(new Rational(x.targetQty)).toBRL(),
-          altUnitStr: altUnit.toDecimalPT(2, false),
-          altErrStr: altUnit.mul(new Rational(x.targetQty)).toBRL(),
-          truncFinalStr: truncFinal.toBRL(),
-        };
-      }).filter((x) => new Set([x.exactStr, x.primaryErrStr, x.altErrStr, x.truncFinalStr]).size === 4);
-
-      const v = pick(variants, rng);
+      const raw = pick(getDecimalRoundingSpace(), rng);
+      const unitExact = new Rational(raw.basePrice, raw.baseQty);
+      const unitRounded = Rational.fromDecimalString(unitExact.toDecimalPT(2, false));
+      const exact = unitExact.mul(new Rational(raw.targetQty));
+      const exactRounded = Rational.fromDecimalString(exact.toDecimalPT(2, false));
+      const primaryErr = unitRounded.mul(new Rational(raw.targetQty));
+      const primaryUnit = primaryErr.equals(exactRounded)
+        ? unitRounded.add(new Rational(1, 100))
+        : unitRounded;
+      const altUnit = primaryUnit.gt(unitExact)
+        ? primaryUnit.sub(new Rational(1, 100))
+        : primaryUnit.add(new Rational(1, 100));
+      const truncFinalCents = (exact.num * 100n) / exact.den;
+      const truncFinal = new Rational(truncFinalCents, 100n);
+      const v = {
+        ...raw,
+        exact,
+        exactStr: exact.toBRL(),
+        primaryUnitStr: primaryUnit.toDecimalPT(2, false),
+        primaryErrStr: primaryUnit.mul(new Rational(raw.targetQty)).toBRL(),
+        altUnitStr: altUnit.toDecimalPT(2, false),
+        altErrStr: altUnit.mul(new Rational(raw.targetQty)).toBRL(),
+        truncFinalStr: truncFinal.toBRL(),
+      };
       const exactRational = v.exact;
       const correctText = v.exactStr;
       const errPrematurePrimary = v.primaryErrStr;
