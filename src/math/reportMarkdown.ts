@@ -288,7 +288,10 @@ export function buildAuditMarkdownReport(
   lines.push(`| Taxa de conclusão de substituições | substituídas (${s.replacedCount}) / vagas com rejeição (${s.rejectedSlotsCount}) | ${formatMetricPct(s.replacementRatePct)} |`);
   lines.push(`| Nota média / Menor nota | heurística 0–100 nas aprovadas | ${formatMetricScore(s.averageScore)} · ${formatMetricScore(s.minScore)} |`);
   lines.push(`| Repetições estruturais no lote final | dentro do limite permitido | ${report.similarity.structuralRepetitionsInBatch} |`);
-  lines.push(`| Pares de similaridade próxima sinalizados | mesma subárea ou afinidade numérica | ${report.similarity.nearSimilarityPairs.length} |`);
+  lines.push(`| Pares de similaridade próxima sinalizados | mesma família procedimental com estruturas distintas | ${report.similarity.nearSimilarityPairs.length} |`);
+  lines.push(
+    `| Diversidade separada (instâncias / estruturas / procedimentos / conceitos) | contagem em níveis distintos no lote final | ${report.similarity.uniqueInstancesCount ?? s.approvedCount} / ${report.similarity.distinctStructuresCount} / ${report.similarity.distinctProceduresCount ?? 'N/A'} / ${report.similarity.distinctConceptsCount ?? report.conceptDistribution.length} |`
+  );
   lines.push(`| Invariantes de integridade | verificações automáticas de coerência | ${invariantsPassed}/${report.invariantChecks.length} |`);
   lines.push('');
 

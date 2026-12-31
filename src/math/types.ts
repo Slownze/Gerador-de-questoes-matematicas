@@ -92,6 +92,7 @@ export interface TrapValidationResult {
   subtletyBreakdown: TrapSubtletyBreakdown;
   proofTrace: string;
   issues: string[];
+  empiricalCognitiveSubtletyStatus?: string;
 }
 
 export interface DifficultyFactorScores {
@@ -393,6 +394,12 @@ export interface SimilarityReport {
     reason: string;
   }>;
   distinctStructuresCount: number;
+  /** Unique mathematical instances in the final batch (level 2 diversity) */
+  uniqueInstancesCount?: number;
+  /** Distinct procedural fingerprints in the final batch (level 4 diversity) */
+  distinctProceduresCount?: number;
+  /** Distinct concept identifiers in the final batch (level 5 diversity) */
+  distinctConceptsCount?: number;
 }
 
 export interface BatchConfig {

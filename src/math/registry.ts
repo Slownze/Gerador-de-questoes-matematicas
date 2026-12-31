@@ -151,7 +151,7 @@ export const ARITHMETIC_TEMPLATE_CATALOG: TemplateDescriptor[] = [
     trapCategory: 'Precedência entre exponenciação e sinal unário',
     canonicalSignature: 'ARITMETICA|EXPR_POW|UNARY_NEG_EVEN_ODD_DIV|TRAP-POT-SINAL-EXT',
     procedureFingerprint: 'PROC-PRECEDENCE-SIGNS',
-    supportedMathDifficulties: [3],
+    supportedMathDifficulties: [4],
     supportedTrapDifficulties: [4],
   },
   {
@@ -182,7 +182,7 @@ export const ARITHMETIC_TEMPLATE_CATALOG: TemplateDescriptor[] = [
     canonicalSignature: 'ARITMETICA|SIGNED_DELTA|END_MINUS_NEG_START_DIV|TRAP-INT-DIF-MOD',
     procedureFingerprint: 'PROC-SIGNED-RATE',
     supportedMathDifficulties: [3],
-    supportedTrapDifficulties: [3, 4],
+    supportedTrapDifficulties: [4],
   },
   {
     templateId: 'TPL_ABS_NESTED',
@@ -196,7 +196,7 @@ export const ARITHMETIC_TEMPLATE_CATALOG: TemplateDescriptor[] = [
     trapCategory: 'Anulação indevida de sinal externo ao módulo',
     canonicalSignature: 'ARITMETICA|ABS_NESTED|OUTER_NEG_INNER_ABS|TRAP-ABS-SINAL-EXT',
     procedureFingerprint: 'PROC-PRECEDENCE-SIGNS',
-    supportedMathDifficulties: [3],
+    supportedMathDifficulties: [4],
     supportedTrapDifficulties: [4],
   },
   {
@@ -358,3 +358,51 @@ export function getTemplateDescriptor(templateId: TemplateId): TemplateDescripto
   }
   return found;
 }
+
+export interface ArithmeticCoverageMatrix {
+  totalTemplates: number;
+  mathDifficultyCounts: Record<1 | 2 | 3 | 4 | 5, number>;
+  trapDifficultyCounts: Record<0 | 1 | 2 | 3 | 4 | 5, number>;
+  unsupportedMathLevels: number[];
+  unsupportedTrapLevels: number[];
+}
+
+/**
+ * Summarizes the exact declared coverage of the implemented Arithmetic catalog
+ * across mathematical difficulty (1–5) and structural trap subtlety (0–5).
+ */
+export function getArithmeticCoverageMatrix(): ArithmeticCoverageMatrix {
+  const mathDifficultyCounts: Record<1 | 2 | 3 | 4 | 5, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+  const trapDifficultyCounts: Record<0 | 1 | 2 | 3 | 4 | 5, number> = {
+    0: 0,
+    1: 0,
+    2: 0,
+    3: 0,
+    4: 0,
+    5: 0,
+  };
+
+  for (const tpl of ARITHMETIC_TEMPLATE_CATALOG) {
+    for (const m of tpl.supportedMathDifficulties) {
+      if (m >= 1 && m <= 5) {
+        mathDifficultyCounts[m as 1 | 2 | 3 | 4 | 5]++;
+      }
+    }
+    for (const t of tpl.supportedTrapDifficulties) {
+      if (t >= 0 && t <= 5) {
+        trapDifficultyCounts[t as 0 | 1 | 2 | 3 | 4 | 5]++;
+      }
+    }
+  }
+
+  return {
+    totalTemplates: ARITHMETIC_TEMPLATE_CATALOG.length,
+    mathDifficultyCounts,
+    trapDifficultyCounts,
+    unsupportedMathLevels: ([1, 2, 3, 4, 5] as const).filter((l) => mathDifficultyCounts[l] === 0),
+    unsupportedTrapLevels: ([0, 1, 2, 3, 4, 5] as const).filter(
+      (l) => trapDifficultyCounts[l] === 0
+    ),
+  };
+}
+

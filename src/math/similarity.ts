@@ -17,8 +17,10 @@ function normalizeText(text: string): string {
 /**
  * Normalizes a mathematical representation into a canonical structural skeleton:
  * - unifies unicode symbols (−, ÷, ×, ·, superscripts ²³⁴⁵)
- * - replaces concrete numeric literals with `#` to detect equivalent mathematical structures
- *   written with different surface formatting or swapped numbers.
+ * - normalizes implicit multiplication (`2(` -> `2*(`, `)(` -> `)*(`)
+ * - replaces concrete numeric literals with `#`
+ * - normalizes redundant parentheses around a simple power literal (`-(#^#)` -> `-#^#`)
+ * to detect equivalent mathematical structures written with different surface formatting.
  */
 export function buildStructuralExpressionSkeleton(mathRepresentation: string): string {
   const unified = mathRepresentation
@@ -30,20 +32,222 @@ export function buildStructuralExpressionSkeleton(mathRepresentation: string): s
     .replace(/³/g, '^3')
     .replace(/⁴/g, '^4')
     .replace(/⁵/g, '^5')
-    .replace(/\s+/g, '');
-  return unified.replace(/\d+(?:[.,]\d+)?/g, '#');
+    .replace(/\s+/g, '')
+    .replace(/(\d)\(/g, '$1*(')
+    .replace(/\)\(/g, ')*(')
+    .replace(/\)\|(?=\d|\()/g, ')*|');
+  return unified
+    .replace(/\d+(?:[.,]\d+)?/g, '#')
+    .replace(/\(#\^#\)/g, '#^#');
 }
 
 /**
- * Builds an exact mathematical instance key combining spec kind + canonical parameters + answer.
- * Catches exact repetitions even when IDs differ or cosmetic wording/names change.
+ * Builds an exact mathematical instance key combining spec kind + canonical math parameters + answer.
+ * Catches exact repetitions even when IDs differ or cosmetic wording/names/redundant scale values change.
+ * Specifically omits cosmetic `initialPrice` in `pct_reverse_recovery` because `100*d/(100-d)` is invariant to price.
  */
 export function buildExactInstanceKey(question: MathQuestion): string {
+  const ignoredKeys = new Set<string>(
+    question.spec.kind === 'pct_reverse_recovery' ? ['initialPrice'] : []
+  );
   const sortedParams = Object.keys(question.parameters)
+    .filter((k) => !ignoredKeys.has(k))
     .sort()
     .map((k) => `${k}=${String(question.parameters[k])}`)
     .join('&');
   return `${question.spec.kind}|${sortedParams}|ans=${question.correctAnswer.trim()}`;
+}
+
+export interface ProblemStructureDescriptor {
+  specKind: MathQuestion['spec']['kind'];
+  relationFamily:
+    | 'multiplicative_chain'
+    | 'inverse_ratio_recovery'
+    | 'sequential_complement'
+    | 'rational_quotient'
+    | 'precedence_ast'
+    | 'nonlinear_radical'
+    | 'signed_rate'
+    | 'weighted_aggregation'
+    | 'divisibility_modular'
+    | 'invariant_proportion'
+    | 'inverse_work_rate'
+    | 'decimal_precision';
+  operationsSignature: string;
+  independentParamKeys: string[];
+  cosmeticParamKeys: string[];
+  trapMechanism: string;
+}
+
+/**
+ * Lightweight structured intermediate representation derived directly from ProblemSpec
+ * (complementing hand-authored canonicalSignature and procedureFingerprint strings).
+ */
+export function buildProblemStructureDescriptor(
+  question: MathQuestion
+): ProblemStructureDescriptor {
+  const allParamKeys = Object.keys(question.parameters).sort();
+  switch (question.spec.kind) {
+    case 'pct_chain':
+      return {
+        specKind: 'pct_chain',
+        relationFamily: 'multiplicative_chain',
+        operationsSignature: 'PROD(1+r1, 1-r2, 1-r3) - 1',
+        independentParamKeys: ['pct1', 'pct2', 'pct3'],
+        cosmeticParamKeys: allParamKeys.filter((k) => !['pct1', 'pct2', 'pct3'].includes(k)),
+        trapMechanism: question.trapId,
+      };
+    case 'pct_reverse_recovery':
+      return {
+        specKind: 'pct_reverse_recovery',
+        relationFamily: 'inverse_ratio_recovery',
+        operationsSignature: 'd / (1 - d)',
+        independentParamKeys: ['discountPct'],
+        cosmeticParamKeys: ['initialPrice'],
+        trapMechanism: question.trapId,
+      };
+    case 'frac_remainder_total':
+      return {
+        specKind: 'frac_remainder_total',
+        relationFamily: 'sequential_complement',
+        operationsSignature: 'rem / ((1 - f1) * (1 - f2))',
+        independentParamKeys: ['den1', 'den2', 'num1', 'num2', 'remainingUnits'],
+        cosmeticParamKeys: allParamKeys.filter(
+          (k) => !['den1', 'den2', 'num1', 'num2', 'remainingUnits'].includes(k)
+        ),
+        trapMechanism: question.trapId,
+      };
+    case 'compound_frac_div':
+      return {
+        specKind: 'compound_frac_div',
+        relationFamily: 'rational_quotient',
+        operationsSignature: '(a/b - c/d) / (e/f - g/h)',
+        independentParamKeys: allParamKeys,
+        cosmeticParamKeys: [],
+        trapMechanism: question.trapId,
+      };
+    case 'expr_ast':
+      return {
+        specKind: 'expr_ast',
+        relationFamily: 'precedence_ast',
+        operationsSignature: buildStructuralExpressionSkeleton(question.spec.expression),
+        independentParamKeys: allParamKeys,
+        cosmeticParamKeys: [],
+        trapMechanism: question.trapId,
+      };
+    case 'radical_pythagorean_expr':
+      return {
+        specKind: 'radical_pythagorean_expr',
+        relationFamily: 'nonlinear_radical',
+        operationsSignature: 'sqrt(a^2+b^2) - sqrt(c^2-d^2)',
+        independentParamKeys: ['a', 'b', 'c', 'd'],
+        cosmeticParamKeys: [],
+        trapMechanism: question.trapId,
+      };
+    case 'signed_temp_delta':
+      return {
+        specKind: 'signed_temp_delta',
+        relationFamily: 'signed_rate',
+        operationsSignature: '(end - start) / hours',
+        independentParamKeys: ['endTemp', 'hours', 'startTemp'],
+        cosmeticParamKeys: [],
+        trapMechanism: question.trapId,
+      };
+    case 'weighted_mean':
+      return {
+        specKind: 'weighted_mean',
+        relationFamily: 'weighted_aggregation',
+        operationsSignature: '(n1*m1 + n2*m2) / (n1 + n2)',
+        independentParamKeys: allParamKeys,
+        cosmeticParamKeys: [],
+        trapMechanism: question.trapId,
+      };
+    case 'mean_removal':
+      return {
+        specKind: 'mean_removal',
+        relationFamily: 'weighted_aggregation',
+        operationsSignature: '(n*m - x) / (n - 1)',
+        independentParamKeys: ['countInitial', 'meanInitial', 'removedValue'],
+        cosmeticParamKeys: allParamKeys.filter(
+          (k) => !['countInitial', 'meanInitial', 'removedValue'].includes(k)
+        ),
+        trapMechanism: question.trapId,
+      };
+    case 'avg_speed_unequal':
+      return {
+        specKind: 'avg_speed_unequal',
+        relationFamily: 'weighted_aggregation',
+        operationsSignature: '(d1 + d2) / (d1/v1 + d2/v2)',
+        independentParamKeys: ['dist1', 'dist2', 'speed1', 'speed2'],
+        cosmeticParamKeys: [],
+        trapMechanism: question.trapId,
+      };
+    case 'lcm_common_remainder':
+      return {
+        specKind: 'lcm_common_remainder',
+        relationFamily: 'divisibility_modular',
+        operationsSignature: 'k*lcm(d1,d2) + rem in (min, max)',
+        independentParamKeys: ['d1', 'd2', 'maxBound', 'minBound', 'rem'],
+        cosmeticParamKeys: allParamKeys.filter(
+          (k) => !['d1', 'd2', 'maxBound', 'minBound', 'rem'].includes(k)
+        ),
+        trapMechanism: question.trapId,
+      };
+    case 'gcd_kits_items_per_kit':
+      return {
+        specKind: 'gcd_kits_items_per_kit',
+        relationFamily: 'divisibility_modular',
+        operationsSignature: '(q1 + q2) / gcd(q1, q2)',
+        independentParamKeys: ['qty1', 'qty2'],
+        cosmeticParamKeys: allParamKeys.filter((k) => !['qty1', 'qty2'].includes(k)),
+        trapMechanism: question.trapId,
+      };
+    case 'modular_linear':
+      return {
+        specKind: 'modular_linear',
+        relationFamily: 'divisibility_modular',
+        operationsSignature: 'euclideanMod(coef*rem + offset, divisor)',
+        independentParamKeys: ['coef', 'divisor', 'minN', 'offset', 'rem'],
+        cosmeticParamKeys: [],
+        trapMechanism: question.trapId,
+      };
+    case 'divisibility_min_addition':
+      return {
+        specKind: 'divisibility_min_addition',
+        relationFamily: 'divisibility_modular',
+        operationsSignature: 'lcm(d1,d2) - mod(base, lcm(d1,d2))',
+        independentParamKeys: ['baseNumber', 'div1', 'div2'],
+        cosmeticParamKeys: [],
+        trapMechanism: question.trapId,
+      };
+    case 'ratio_shift_add_second':
+      return {
+        specKind: 'ratio_shift_add_second',
+        relationFamily: 'invariant_proportion',
+        operationsSignature: 'fixedPart*(r2B/r2A) - initialSecondPart',
+        independentParamKeys: allParamKeys,
+        cosmeticParamKeys: [],
+        trapMechanism: question.trapId,
+      };
+    case 'inverse_prop_work':
+      return {
+        specKind: 'inverse_prop_work',
+        relationFamily: 'inverse_work_rate',
+        operationsSignature: 't0 + w0*(T - t0)/(w0 + dw)',
+        independentParamKeys: allParamKeys,
+        cosmeticParamKeys: [],
+        trapMechanism: question.trapId,
+      };
+    case 'decimal_unit_rounding':
+      return {
+        specKind: 'decimal_unit_rounding',
+        relationFamily: 'decimal_precision',
+        operationsSignature: 'round((price/baseQty)*targetQty, places)',
+        independentParamKeys: allParamKeys,
+        cosmeticParamKeys: [],
+        trapMechanism: question.trapId,
+      };
+  }
 }
 
 export type ComparisonRule =
@@ -183,7 +387,7 @@ export function checkCandidateAgainstPool(
 }
 
 /**
- * Computes full similarity & diversity summary over a finalized set of questions.
+ * Computes full similarity & multi-level diversity summary over a finalized set of questions.
  */
 export function analyzeBatchSimilarity(
   questions: MathQuestion[],
@@ -191,8 +395,15 @@ export function analyzeBatchSimilarity(
   structuralRejected: number
 ): SimilarityReport {
   const sigCounts = new Map<string, number>();
+  const instanceKeys = new Set<string>();
+  const procedures = new Set<string>();
+  const concepts = new Set<string>();
+
   for (const q of questions) {
     sigCounts.set(q.canonicalSignature, (sigCounts.get(q.canonicalSignature) ?? 0) + 1);
+    instanceKeys.add(buildExactInstanceKey(q));
+    procedures.add(q.procedureFingerprint);
+    concepts.add(q.conceptId);
   }
 
   let structuralInBatch = 0;
@@ -228,5 +439,8 @@ export function analyzeBatchSimilarity(
     structuralRepetitionsRejected: structuralRejected,
     nearSimilarityPairs,
     distinctStructuresCount: sigCounts.size,
+    uniqueInstancesCount: instanceKeys.size,
+    distinctProceduresCount: procedures.size,
+    distinctConceptsCount: concepts.size,
   };
 }

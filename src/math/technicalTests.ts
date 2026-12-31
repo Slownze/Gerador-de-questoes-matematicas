@@ -15,7 +15,8 @@ import {
   lcm,
   parseOptionValue,
 } from './exactMath';
-import { buildQuestionFromTemplate } from './generator';
+import { ALL_ARITHMETIC_TEMPLATES, buildQuestionFromTemplate } from './generator';
+import { getArithmeticCoverageMatrix, getTemplateDescriptor } from './registry';
 import {
   buildAuditMarkdownReport,
   exportBatchToJson,
@@ -23,6 +24,7 @@ import {
 } from './reportMarkdown';
 import {
   buildExactInstanceKey,
+  buildProblemStructureDescriptor,
   buildStructuralExpressionSkeleton,
   checkCandidateAgainstPool,
 } from './similarity';
@@ -1497,6 +1499,371 @@ export function runTechnicalTestSuite(): TechnicalTestResult[] {
         : 'Falha em invariante detectada.',
       passed: allOk,
       verificationNote: 'Impede divergências internas de contagem antes da renderização ou exportação.',
+    });
+  }
+
+  // T37 — Diversidade real (Casos A–F): bloqueio de parâmetro cosmético e separação estrutural vs procedimental
+  {
+    const revA = buildQuestionFromTemplate({
+      templateId: 'TPL_PCT_REVERSE_RECOVERY',
+      id: 'Q-REV-A',
+      seedUsed: 3701,
+      rng: createSeededRng(3701),
+    });
+    let revSameDiscountDiffPrice = buildQuestionFromTemplate({
+      templateId: 'TPL_PCT_REVERSE_RECOVERY',
+      id: 'Q-REV-B',
+      seedUsed: 3702,
+      rng: createSeededRng(3702),
+    });
+    for (let s = 3703; s < 4200; s++) {
+      const cand = buildQuestionFromTemplate({
+        templateId: 'TPL_PCT_REVERSE_RECOVERY',
+        id: 'Q-REV-B',
+        seedUsed: s,
+        rng: createSeededRng(s),
+      });
+      if (
+        cand.parameters.discountPct === revA.parameters.discountPct &&
+        cand.parameters.initialPrice !== revA.parameters.initialPrice
+      ) {
+        revSameDiscountDiffPrice = cand;
+        break;
+      }
+    }
+    const checkCosmeticExact = checkCandidateAgainstPool(revSameDiscountDiffPrice, [revA], 2);
+    const pctChain = buildQuestionFromTemplate({
+      templateId: 'TPL_PCT_CHAIN',
+      id: 'Q-PCT-C',
+      seedUsed: 3705,
+      rng: createSeededRng(3705),
+    });
+    const checkNearProc = checkCandidateAgainstPool(pctChain, [revA], 1);
+    const lcmQ = buildQuestionFromTemplate({
+      templateId: 'TPL_LCM_REMAINDER',
+      id: 'Q-LCM-F',
+      seedUsed: 3706,
+      rng: createSeededRng(3706),
+    });
+    const gcdQ = buildQuestionFromTemplate({
+      templateId: 'TPL_GCD_KITS',
+      id: 'Q-GCD-F',
+      seedUsed: 3707,
+      rng: createSeededRng(3707),
+    });
+    const checkDistinctProc = checkCandidateAgainstPool(gcdQ, [lcmQ], 1);
+    const passed =
+      !checkCosmeticExact.allowed &&
+      checkCosmeticExact.level === 'exact' &&
+      checkCosmeticExact.comparisonRule === 'EXACT_MATH_INSTANCE' &&
+      checkNearProc.allowed &&
+      checkNearProc.level === 'near' &&
+      checkDistinctProc.allowed &&
+      checkDistinctProc.level === 'unique';
+    results.push({
+      id: 'T37',
+      suite: 'integration',
+      title: 'Diversidade real (parâmetro cosmético vs. família procedimental)',
+      objective:
+        'Bloquear duplicata matemática com preço cosmético diferente (pct_reverse_recovery), sinalizar near-procedure e aceitar procedimentos distintos.',
+      executedInput: `pct_reverse(d=${revA.parameters.discountPct}%, P=${revA.parameters.initialPrice} vs P=${revSameDiscountDiffPrice.parameters.initialPrice}, maxStruct=2) ; pct_chain vs pct_reverse ; lcm vs gcd`,
+      observedOutput: `Cosmético=${checkCosmeticExact.level}/${checkCosmeticExact.comparisonRule} | Próximo=${checkNearProc.level} | Distinto=${checkDistinctProc.level}`,
+      passed,
+      verificationNote: 'Impede falso negativo de repetição exata quando parâmetro não altera o raciocínio.',
+    });
+  }
+
+  // T38 — Normalização de esqueleto para sintaxe de superfície (Caso D) e descritor estrutural intermediário
+  {
+    const skelImplicit = buildStructuralExpressionSkeleton('−3² + (−2)³ − 2(−4)² ÷ 8');
+    const skelExplicit = buildStructuralExpressionSkeleton('-(3^2) + (-2)^3 - 2*(-4)^2 / 8');
+    const descriptors = ALL_ARITHMETIC_TEMPLATES.map((tplId, idx) => {
+      const q = buildQuestionFromTemplate({
+        templateId: tplId,
+        id: `Q-DESC-${idx}`,
+        seedUsed: 3800 + idx,
+        rng: createSeededRng(3800 + idx),
+      });
+      return buildProblemStructureDescriptor(q);
+    });
+    const revDesc = descriptors.find((d) => d.specKind === 'pct_reverse_recovery');
+    const passed =
+      skelImplicit === skelExplicit &&
+      descriptors.length === ALL_ARITHMETIC_TEMPLATES.length &&
+      descriptors.every((d) => d.operationsSignature.length > 0 && d.trapMechanism.length > 0) &&
+      Boolean(revDesc?.cosmeticParamKeys.includes('initialPrice'));
+    results.push({
+      id: 'T38',
+      suite: 'unit',
+      title: 'Normalização de esqueleto de superfície e descritor estrutural',
+      objective:
+        'Igualar esqueletos com multiplicação implícita/parênteses redundantes e derivar descritores formais para todos os 18 moldes.',
+      executedInput: '"−3² + (−2)³ − 2(−4)² ÷ 8" vs. "-(3^2) + (-2)^3 - 2*(-4)^2 / 8" + 18 moldes',
+      observedOutput: `Esqueletos iguais (${skelImplicit === skelExplicit ? 'Sim' : 'Não'}: "${skelImplicit}") | Descritores válidos: ${descriptors.length}/18`,
+      passed,
+      verificationNote: 'Reduz falsos negativos de formatação superficial sem quebrar compatibilidade.',
+    });
+  }
+
+  // T39 — Fidelidade racional dos distratores (TPL_RATIO_SHIFT) e zero vazamento de dica (TPL_PCT_REVERSE_RECOVERY)
+  {
+    let ratioExactMatches = 0;
+    let ratioChecked = 0;
+    const seenRatio = new Set<string>();
+    for (let s = 1; s <= 120; s++) {
+      const q = buildQuestionFromTemplate({
+        templateId: 'TPL_RATIO_SHIFT',
+        id: `Q-RS-${s}`,
+        seedUsed: s,
+        rng: createSeededRng(s * 97),
+      });
+      const key = JSON.stringify(q.parameters);
+      if (seenRatio.has(key)) continue;
+      seenRatio.add(key);
+      ratioChecked++;
+      if (q.spec.kind === 'ratio_shift_add_second') {
+        const expectedErr = new Rational(
+          q.spec.totalInitial * q.spec.r2B,
+          q.spec.r2A + q.spec.r2B
+        )
+          .sub(new Rational(q.spec.totalInitial * q.spec.r1B, q.spec.r1A + q.spec.r1B))
+          .abs();
+        const opt = q.options.find((o) => o.errorCode === 'ERR-RAZAO-TOTAL-FIXO');
+        const parsed = opt ? parseOptionValue(opt.text) : null;
+        if (parsed && parsed.rational.equals(expectedErr) && parsed.unit === 'litros') {
+          ratioExactMatches++;
+        }
+      }
+    }
+
+    let hintLeaks = 0;
+    for (let s = 1; s <= 80; s++) {
+      const q = buildQuestionFromTemplate({
+        templateId: 'TPL_PCT_REVERSE_RECOVERY',
+        id: `Q-HL-${s}`,
+        seedUsed: s,
+        rng: createSeededRng(s * 53),
+      });
+      const audit = validateSingleQuestion(q);
+      if (audit.issues.some((i) => i.code === 'VAZAMENTO_RESPOSTA_DICA')) {
+        hintLeaks++;
+      }
+    }
+
+    const passed = ratioChecked >= 6 && ratioExactMatches === ratioChecked && hintLeaks === 0;
+    results.push({
+      id: 'T39',
+      suite: 'integration',
+      title: 'Fidelidade exata de distratores e zero vazamento de resposta na dica',
+      objective:
+        'Garantir ausência de arredondamento silencioso em ERR-RAZAO-TOTAL-FIXO e eliminar vazamento de "100%" na dica de recomposição percentual.',
+      executedInput: '6 variantes de TPL_RATIO_SHIFT + 80 seeds de TPL_PCT_REVERSE_RECOVERY',
+      observedOutput: `TPL_RATIO_SHIFT exato: ${ratioExactMatches}/${ratioChecked} | Vazamentos de dica em TPL_PCT_REVERSE_RECOVERY: ${hintLeaks}/80`,
+      passed,
+      verificationNote: 'Regressão dos defeitos confirmados na auditoria de segunda ordem.',
+    });
+  }
+
+  // T40 — Propriedades metamórficas: invariância por escala proporcional e permutação de alternativas
+  {
+    const wm1 = independentSolve({
+      kind: 'weighted_mean',
+      n1: 12,
+      mean1Num: 15,
+      mean1Den: 2,
+      n2: 18,
+      mean2Num: 9,
+      mean2Den: 1,
+    });
+    const wm2 = independentSolve({
+      kind: 'weighted_mean',
+      n1: 36,
+      mean1Num: 15,
+      mean1Den: 2,
+      n2: 54,
+      mean2Num: 9,
+      mean2Den: 1,
+    });
+    const sp1 = independentSolve({
+      kind: 'avg_speed_unequal',
+      dist1: 60,
+      speed1: 30,
+      dist2: 180,
+      speed2: 60,
+    });
+    const sp2 = independentSolve({
+      kind: 'avg_speed_unequal',
+      dist1: 180,
+      speed1: 30,
+      dist2: 540,
+      speed2: 60,
+    });
+    const spDouble = independentSolve({
+      kind: 'avg_speed_unequal',
+      dist1: 60,
+      speed1: 60,
+      dist2: 180,
+      speed2: 120,
+    });
+    const rs1 = independentSolve({
+      kind: 'ratio_shift_add_second',
+      totalInitial: 60,
+      r1A: 2,
+      r1B: 3,
+      r2A: 1,
+      r2B: 2,
+    });
+    const rs2 = independentSolve({
+      kind: 'ratio_shift_add_second',
+      totalInitial: 180,
+      r1A: 2,
+      r1B: 3,
+      r2A: 1,
+      r2B: 2,
+    });
+    const ip1 = independentSolve({
+      kind: 'inverse_prop_work',
+      initialWorkers: 4,
+      plannedDays: 15,
+      daysWorkedBeforeChange: 3,
+      workersAdded: 2,
+    });
+    const ip2 = independentSolve({
+      kind: 'inverse_prop_work',
+      initialWorkers: 12,
+      plannedDays: 15,
+      daysWorkedBeforeChange: 3,
+      workersAdded: 6,
+    });
+
+    const qBase = buildQuestionFromTemplate({
+      templateId: 'TPL_PCT_CHAIN',
+      id: 'Q-PERM-40',
+      seedUsed: 4040,
+      rng: createSeededRng(4040),
+    });
+    const letters: Array<'A' | 'B' | 'C' | 'D'> = ['A', 'B', 'C', 'D'];
+    const permIndices: number[][] = [];
+    const buildPerms = (arr: number[], l = 0) => {
+      if (l === arr.length) {
+        permIndices.push([...arr]);
+        return;
+      }
+      for (let i = l; i < arr.length; i++) {
+        [arr[l], arr[i]] = [arr[i], arr[l]];
+        buildPerms(arr, l + 1);
+        [arr[l], arr[i]] = [arr[i], arr[l]];
+      }
+    };
+    buildPerms([0, 1, 2, 3]);
+    let permPassed = 0;
+    for (const p of permIndices) {
+      const reordered: MathQuestion = {
+        ...qBase,
+        options: p.map((origIdx, newIdx) => ({ ...qBase.options[origIdx], letter: letters[newIdx] })),
+      };
+      const r = validateSingleQuestion(reordered);
+      if (r.approved && r.independentAnswer === qBase.correctAnswer) permPassed++;
+    }
+
+    const scaleOk =
+      wm1.canonicalRational.equals(wm2.canonicalRational) &&
+      sp1.canonicalRational.equals(sp2.canonicalRational) &&
+      spDouble.canonicalRational.equals(sp1.canonicalRational.mul(new Rational(2))) &&
+      rs2.canonicalRational.equals(rs1.canonicalRational.mul(new Rational(3))) &&
+      ip1.canonicalRational.equals(ip2.canonicalRational);
+    const passed = scaleOk && permPassed === 24;
+    results.push({
+      id: 'T40',
+      suite: 'property',
+      title: 'Propriedades metamórficas (escala proporcional e 24 permutações)',
+      objective:
+        'Verificar invariância/homogeneidade sob escala de parâmetros em 4 modelos e invariância total sob as 24 permutações de alternativas.',
+      executedInput: 'Escala ×3 em weighted_mean, avg_speed, ratio_shift, inverse_prop + 24 permutações de A–D',
+      observedOutput: `Invariâncias de escala: ${scaleOk ? 'OK (5/5)' : 'FALHOU'} | Permutações A–D aprovadas: ${permPassed}/24`,
+      passed,
+      verificationNote: 'Testes metamórficos validam propriedades estruturais independentes de valores fixos.',
+    });
+  }
+
+  // T41 — Coerência entre metadados declarados no registro (registry.ts) e níveis reais das rubricas
+  {
+    let alignedCount = 0;
+    const mismatches: string[] = [];
+    for (let i = 0; i < ALL_ARITHMETIC_TEMPLATES.length; i++) {
+      const tplId = ALL_ARITHMETIC_TEMPLATES[i];
+      const desc = getTemplateDescriptor(tplId);
+      const q = buildQuestionFromTemplate({
+        templateId: tplId,
+        id: `Q-COV-${i}`,
+        seedUsed: 4100 + i,
+        rng: createSeededRng(4100 + i),
+      });
+      const audit = validateSingleQuestion(q);
+      const mathOk = desc.supportedMathDifficulties.includes(audit.difficultyEvaluation.estimated);
+      const trapOk = desc.supportedTrapDifficulties.includes(audit.trapValidation.estimatedSubtlety);
+      if (mathOk && trapOk) {
+        alignedCount++;
+      } else {
+        mismatches.push(
+          `${tplId}(m:${audit.difficultyEvaluation.estimated}∉${JSON.stringify(desc.supportedMathDifficulties)},t:${audit.trapValidation.estimatedSubtlety}∉${JSON.stringify(desc.supportedTrapDifficulties)})`
+        );
+      }
+    }
+    const cov = getArithmeticCoverageMatrix();
+    const matrixHonest =
+      cov.mathDifficultyCounts[3] === 16 &&
+      cov.mathDifficultyCounts[4] === 2 &&
+      cov.unsupportedMathLevels.join(',') === '1,2,5' &&
+      cov.trapDifficultyCounts[4] === 18 &&
+      cov.unsupportedTrapLevels.join(',') === '0,1,2,3,5';
+    const passed = alignedCount === ALL_ARITHMETIC_TEMPLATES.length && matrixHonest;
+    results.push({
+      id: 'T41',
+      suite: 'integration',
+      title: 'Coerência entre cobertura declarada no registro e rubricas reais',
+      objective:
+        'Confirmar que supportedMathDifficulties/supportedTrapDifficulties de cada molde correspondem às rubricas e expõem níveis não suportados.',
+      executedInput: 'Varredura nos 18 moldes + getArithmeticCoverageMatrix()',
+      observedOutput: `Alinhados: ${alignedCount}/18 | Mat.: 3/5=${cov.mathDifficultyCounts[3]}, 4/5=${cov.mathDifficultyCounts[4]} (sem suporte: ${cov.unsupportedMathLevels.join(',')}) | Armad.: 4/5=${cov.trapDifficultyCounts[4]}${mismatches.length ? ` | Diverg.: ${mismatches.join('; ')}` : ''}`,
+      passed,
+      verificationNote: 'Evita prometer cobertura de níveis 1–5 que o catálogo atual não implementa.',
+    });
+  }
+
+  // T42 — Contadores separados de diversidade multi-nível no relatório do lote
+  {
+    const b10 = runControlledBatch({
+      targetCount: 10,
+      seed: 202601,
+      allowDifficultyFlexibility: true,
+    });
+    const b50 = runStress50Batch(202650);
+    const checkLevels = (rep: ReturnType<typeof runControlledBatch>) => {
+      const s = rep.similarity;
+      return (
+        typeof s.uniqueInstancesCount === 'number' &&
+        typeof s.distinctProceduresCount === 'number' &&
+        typeof s.distinctConceptsCount === 'number' &&
+        s.uniqueInstancesCount === rep.summary.approvedCount &&
+        s.distinctProceduresCount <= s.distinctStructuresCount &&
+        s.distinctStructuresCount <= s.uniqueInstancesCount &&
+        s.distinctConceptsCount === rep.conceptDistribution.length
+      );
+    };
+    const ok10 = checkLevels(b10);
+    const ok50 = checkLevels(b50);
+    const passed = ok10 && ok50 && (b50.similarity.distinctProceduresCount ?? 0) === 14;
+    results.push({
+      id: 'T42',
+      suite: 'batch',
+      title: 'Separação explícita de níveis de diversidade (instância/estrutura/procedimento/conceito)',
+      objective:
+        'Garantir que o relatório de lote distingue instâncias, estruturas, procedimentos e conceitos sem colapsar em índice único.',
+      executedInput: 'Lote 10q (seed 202601) e Lote 50q (seed 202650)',
+      observedOutput: `10q: ${b10.similarity.uniqueInstancesCount}/${b10.similarity.distinctStructuresCount}/${b10.similarity.distinctProceduresCount}/${b10.similarity.distinctConceptsCount} | 50q: ${b50.similarity.uniqueInstancesCount}/${b50.similarity.distinctStructuresCount}/${b50.similarity.distinctProceduresCount}/${b50.similarity.distinctConceptsCount}`,
+      passed,
+      verificationNote: 'Torna visível a diferença entre variação de parâmetros e diversidade estrutural/procedimental.',
     });
   }
 

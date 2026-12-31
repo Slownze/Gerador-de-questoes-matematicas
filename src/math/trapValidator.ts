@@ -493,8 +493,10 @@ export function validateConceptualTrap(
     matchedDistractorLetter: matchedLetter,
     subtletyBreakdown,
     proofTrace: proven
-      ? `Comprovada (${estimatedSubtlety}/5: reprodutível=${reproducibleAndDistinct}, distrator=${plausibleDistractor}, etapa=${nonTrivialConceptualStep}, rotas=${supportedByMultipleErrorRoutes}, multicamada=${multiLayerOrHighDiscrimination}): ${outcome.routeDescription} ≠ resposta correta; capturada no distrator ${matchedLetter}).`
+      ? `Comprovada estruturalmente (${estimatedSubtlety}/5: erro reproduzível=${reproducibleAndDistinct}, distrator mapeado=${plausibleDistractor}, etapa=${nonTrivialConceptualStep}, múltiplas rotas=${supportedByMultipleErrorRoutes}, multicamada=${multiLayerOrHighDiscrimination}): ${outcome.routeDescription} ≠ resposta correta; capturada no distrator ${matchedLetter}).`
       : `Não comprovada: ${issues.join(' | ')}`,
     issues,
+    empiricalCognitiveSubtletyStatus:
+      'Não medida empiricamente (sem taxa real de escolha de estudantes; o escore 0–5 reflete apenas critérios estruturais reproduzíveis).',
   };
 }

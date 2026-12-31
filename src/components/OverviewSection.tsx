@@ -11,7 +11,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { ActiveJobState, JobStatusNotice } from '../App';
-import { SUBJECT_REGISTRY } from '../math/registry';
+import { getArithmeticCoverageMatrix, SUBJECT_REGISTRY } from '../math/registry';
 import { formatMetricPct, formatMetricScore } from '../math/reportMarkdown';
 import { BatchAuditReport, MultiSeedStabilityReport, RejectionCategory } from '../math/types';
 
@@ -88,6 +88,7 @@ export function OverviewSection({
   const nonTrivialSlots = slotRecords.filter(
     (sl) => sl.requiredReplacement || sl.status === 'unfilled'
   );
+  const catalogCoverage = getArithmeticCoverageMatrix();
 
   const parseSeedInput = (): number => {
     const parsed = Number.parseInt(seedInput.trim(), 10);
@@ -532,6 +533,17 @@ export function OverviewSection({
                     {similarity.structuralRepetitionsInBatch} / {similarity.nearSimilarityPairs.length}
                   </td>
                 </tr>
+                <tr className="hover:bg-slate-50/60">
+                  <td className="px-5 py-2 text-slate-600">
+                    Diversidade (instâncias / estruturas / procedimentos / conceitos)
+                  </td>
+                  <td className="px-5 py-2 text-right font-mono font-semibold tabular-nums text-slate-900">
+                    {similarity.uniqueInstancesCount ?? summary.approvedCount} /{' '}
+                    {similarity.distinctStructuresCount} /{' '}
+                    {similarity.distinctProceduresCount ?? '-'} /{' '}
+                    {similarity.distinctConceptsCount ?? conceptDistribution.length}
+                  </td>
+                </tr>
               </tbody>
             </table>
           </div>
@@ -707,6 +719,20 @@ export function OverviewSection({
                   ))}
                 </tbody>
               </table>
+            </div>
+
+            <div className="px-4 py-3 bg-slate-50/70 text-[11px] text-slate-600 leading-relaxed space-y-1">
+              <div className="font-semibold text-slate-700">
+                Cobertura declarada do catálogo atual ({catalogCoverage.totalTemplates} moldes):
+              </div>
+              <p>
+                Matemática: {catalogCoverage.mathDifficultyCounts[3]} moldes em 3/5 e{' '}
+                {catalogCoverage.mathDifficultyCounts[4]} em 4/5 (níveis{' '}
+                {catalogCoverage.unsupportedMathLevels.join(', ')} não suportados). Armadilhas:{' '}
+                {catalogCoverage.trapDifficultyCounts[4]} moldes em sutileza estrutural 4/5 (níveis{' '}
+                {catalogCoverage.unsupportedTrapLevels.join(', ')} não suportados; sutileza
+                cognitiva empírica não medida).
+              </p>
             </div>
           </div>
         </div>

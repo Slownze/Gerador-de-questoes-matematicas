@@ -292,7 +292,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
         domainConstraints: ['Preço promocional > 0'],
         mathRepresentation: `x% = ((P − P·(1 − ${d}/100)) / (P·(1 − ${d}/100))) × 100 = 100·${d} / (100 − ${d})`,
         statement: `Um equipamento que custava R$ ${price},00 recebeu um desconto de ${d}% em uma promoção. Encerrada a promoção, qual percentual exato de aumento deve ser aplicado sobre o preço promocional para que o equipamento volte a custar exatamente R$ ${price},00?`,
-        hint: 'Calcule primeiro o preço promocional em reais e use esse novo valor como base (100%) para o cálculo do aumento.',
+        hint: 'Calcule primeiro o preço promocional em reais e use esse novo valor como nova base de referência para o cálculo do aumento.',
         options,
         correctAnswer: correctText,
         stepByStep: [
@@ -1071,7 +1071,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
             isCorrect: false,
             errorCode: 'ERR-RAZAO-PESOS',
             errorStage: 'Simplificação dos pesos',
-            errorDiagnosis: `Aproximou a razão ${v.n1}:${v.n2} como 1:2 em vez de 2:3.`,
+            errorDiagnosis: `Aproximou a razão ${v.n1}:${v.n2} como 1:2 em vez de ${v.n1 / gcd(v.n1, v.n2)}:${v.n2 / gcd(v.n1, v.n2)}.`,
             whyPlausible: 'Tenta simplificar os pesos mentalmente sem manter a proporção exata.',
             simulatedErrorRoute: `(${m1.toDecimalPT(1)} + 2·${m2.toDecimalPT(1)}) ÷ 3`,
             generatedByErrorRoute: true,
@@ -1167,7 +1167,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
             isCorrect: false,
             errorCode: 'ERR-MEDIA-DEN-FIXO',
             errorStage: 'Escolha do divisor da nova média',
-            errorDiagnosis: `Subtraíu ${removedValue} da soma total, mas dividiu pelo total antigo (${countInitial}) em vez de ${countInitial - 1}.`,
+            errorDiagnosis: `Subtraiu ${removedValue} da soma total, mas dividiu pelo total antigo (${countInitial}) em vez de ${countInitial - 1}.`,
             whyPlausible: 'Esquece de reduzir o denominador após excluir um elemento.',
             simulatedErrorRoute: `(${countInitial}·${meanInitial} − ${removedValue}) ÷ ${countInitial}`,
             generatedByErrorRoute: true,
@@ -1689,16 +1689,10 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
     case 'TPL_DIVISIBILITY_DIGIT': {
       const variants = [
         { baseNumber: 145, div1: 6, div2: 8 },  // lcm=24, r=1 -> exact 23; err1=1, err2=47, err3=7
-        { baseNumber: 205, div1: 6, div2: 9 },  // lcm=18, r=7 -> exact 11; err1=7, err2=11? check: 205 mod 54 = 43 -> 54-43=11 COLLISION!
         { baseNumber: 193, div1: 8, div2: 12 }, // lcm=24, r=1 -> exact 23; P=96, 193 mod 96=1 -> 95; max=12, 193 mod 12=1 -> 11
-        { baseNumber: 215, div1: 6, div2: 10 }, // lcm=30, r=5 -> exact 25; P=60, 215 mod 60=35 -> 25 COLLISION!
-        { baseNumber: 185, div1: 6, div2: 10 }, // lcm=30, r=5 -> exact 25; P=60, 185 mod 60=5 -> 55; max=10, 185 mod 10=5 -> 5 (collision err1=5!)
         { baseNumber: 157, div1: 6, div2: 8 },  // lcm=24, r=13 -> exact 11; P=48, 157 mod 48=13 -> 35; max=8, 157 mod 8=5 -> 3
         { baseNumber: 221, div1: 9, div2: 12 }, // lcm=36, r=5 -> exact 31; P=108, 221 mod 108=5 -> 103; max=12, 221 mod 12=5 -> 7
-        { baseNumber: 259, div1: 8, div2: 12 }, // lcm=24, r=19 -> exact 5; P=96, 259 mod 96=67 -> 29; max=12, 259 mod 12=7 -> 5 COLLISION!
-        { baseNumber: 295, div1: 9, div2: 12 }, // lcm=36, r=7 -> exact 29; P=108, 295 mod 108=79 -> 29 COLLISION!
         { baseNumber: 331, div1: 9, div2: 12 }, // lcm=36, r=7 -> exact 29; P=108, 331 mod 108=7 -> 101; max=12, 331 mod 12=7 -> 5
-        { baseNumber: 253, div1: 6, div2: 9 },  // lcm=18, r=1 -> exact 17; P=54, 253 mod 54=37 -> 17 COLLISION!
         { baseNumber: 217, div1: 6, div2: 9 },  // lcm=18, r=1 -> exact 17; P=54, 217 mod 54=1 -> 53; max=9, 217 mod 9=1 -> 8
       ];
       // Filter strictly verified distinct tuples programmatically!
@@ -1820,15 +1814,20 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
         { totalInitial: 90, r1A: 2, r1B: 3, r2A: 1, r2B: 2 },  // 36,54 -> 72 -> +18
       ];
       const v = pick(variants, rng);
-      const alc = (v.totalInitial * v.r1A) / (v.r1A + v.r1B);
-      const wat = (v.totalInitial * v.r1B) / (v.r1A + v.r1B);
-      const targetWat = (alc * v.r2B) / v.r2A;
-      const exact = targetWat - wat;
-      const errFixedTotal = Math.abs(
-        Math.round((v.totalInitial * v.r2B) / (v.r2A + v.r2B) - wat)
-      );
+      const alcR = new Rational(v.totalInitial * v.r1A, v.r1A + v.r1B);
+      const watR = new Rational(v.totalInitial * v.r1B, v.r1A + v.r1B);
+      const targetWatR = alcR.mul(new Rational(v.r2B, v.r2A));
+      const exactR = targetWatR.sub(watR);
+      const errFixedTotalR = new Rational(v.totalInitial * v.r2B, v.r2A + v.r2B).sub(watR).abs();
 
-      const correctText = `${exact} litros`;
+      const alc = alcR.toFractionString();
+      const wat = watR.toFractionString();
+      const targetWat = targetWatR.toFractionString();
+      const errFixedTotalText = errFixedTotalR.isTerminatingDecimal()
+        ? `${errFixedTotalR.toDecimalPT(2, true)} litros`
+        : `${errFixedTotalR.toFractionString()} litros`;
+
+      const correctText = `${exactR.toFractionString()} litros`;
       const errFinalVolText = `${targetWat} litros`;
 
       const options = shuffleOptions(
@@ -1864,7 +1863,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
             generatedByErrorRoute: true,
           },
           {
-            text: `${errFixedTotal} litros`,
+            text: errFixedTotalText,
             isCorrect: false,
             errorCode: 'ERR-RAZAO-TOTAL-FIXO',
             errorStage: 'Conservação do volume total',
@@ -1903,7 +1902,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
         stepByStep: [
           `Dividindo ${v.totalInitial} L em ${v.r1A} + ${v.r1B} = ${v.r1A + v.r1B} partes: álcool = ${alc} L e água = ${wat} L.`,
           `O álcool permanece em ${alc} L. Para a razão ${v.r2A}:${v.r2B}, a água final deve ser ${targetWat} L.`,
-          `Água adicionada: ${targetWat} − ${wat} = ${exact} litros.`,
+          `Água adicionada: ${targetWat} − ${wat} = ${exactR.toFractionString()} litros.`,
         ],
         intendedTrap:
           'Induzir a resposta igual ao volume final de água ou supor que o volume total continua fixo.',
@@ -1911,7 +1910,7 @@ export function buildQuestionFromTemplate(opts: BuildQuestionOptions): MathQuest
         mathDifficultyJustification:
           'Exige decomposição proporcional, identificação de invariante e cálculo de acréscimo.',
         trapDifficultyJustification:
-          'O volume final de água e a hipótese de total constante produzem distratores inteiros imediatos.',
+          'O volume final de água e a hipótese de total constante produzem distratores racionais imediatos.',
         spec: { kind: 'ratio_shift_add_second', ...v },
       };
     }
